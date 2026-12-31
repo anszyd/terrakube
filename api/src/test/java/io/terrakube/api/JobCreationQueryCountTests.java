@@ -7,6 +7,7 @@ import io.terrakube.api.plugin.vcs.provider.azdevops.AzDevOpsPollingService;
 import io.terrakube.api.rs.Organization;
 import io.terrakube.api.rs.job.Job;
 import io.terrakube.api.rs.job.JobStatus;
+import io.terrakube.api.rs.team.Team;
 import io.terrakube.api.rs.template.Template;
 import io.terrakube.api.rs.workspace.Workspace;
 import org.hibernate.resource.jdbc.spi.StatementInspector;
@@ -108,6 +109,7 @@ class JobCreationQueryCountTests extends ServerApplicationTests {
 
     private final List<Workspace> seededWorkspaces = new ArrayList<>();
     private final List<Template> seededTemplates = new ArrayList<>();
+    private final List<Team> seededTeams = new ArrayList<>();
     private final List<Integer> createdJobIds = new ArrayList<>();
 
     @BeforeEach
@@ -136,6 +138,32 @@ class JobCreationQueryCountTests extends ServerApplicationTests {
             templateRepository.delete(template);
         }
         seededTemplates.clear();
+        if (!seededTeams.isEmpty()) {
+            teamRepository.deleteAll(seededTeams);
+            seededTeams.clear();
+        }
+    }
+
+    private String seedJobPlannerToken() {
+        Organization organization = organizationRepository.findById(UUID.fromString(ORGANIZATION_ID)).orElseThrow();
+        Team team = new Team();
+        team.setName("JOB_PERF_" + UUID.randomUUID().toString().replace("-", "").substring(0, 12));
+        team.setOrganization(organization);
+        team.setRole("admin");
+        team.setPlanJob(true);
+        team.setApproveJob(true);
+        team.setManageJob(true);
+        team.setManageWorkspace(true);
+        team.setManageState(true);
+        team.setManageCollection(true);
+        team.setManageModule(true);
+        team.setManageProvider(true);
+        team.setManageVcs(true);
+        team.setManageTemplate(true);
+        team.setManagePolicies(true);
+        team = teamRepository.save(team);
+        seededTeams.add(team);
+        return generatePAT(team.getName());
     }
 
     private Workspace seedWorkspaceWithHistoricalJobs(int count) {
@@ -174,7 +202,7 @@ class JobCreationQueryCountTests extends ServerApplicationTests {
     void postJobUnderOrganizationDoesNotHydrateOrganizationOrWorkspaceJobCollections() {
         Workspace workspace = seedWorkspaceWithHistoricalJobs(10);
         Template template = seedPlanTemplate();
-        String token = generatePAT("TERRAKUBE_DEVELOPERS");
+        String token = seedJobPlannerToken();
 
         String body = """
                 {
@@ -239,7 +267,7 @@ class JobCreationQueryCountTests extends ServerApplicationTests {
     void postJobUnderWorkspaceDoesNotHydrateOrganizationOrWorkspaceJobCollections() {
         Workspace workspace = seedWorkspaceWithHistoricalJobs(5);
         Template template = seedPlanTemplate();
-        String token = generatePAT("TERRAKUBE_DEVELOPERS");
+        String token = seedJobPlannerToken();
 
         String body = """
                 {
@@ -305,7 +333,7 @@ class JobCreationQueryCountTests extends ServerApplicationTests {
         Workspace smallWorkspace = seedWorkspaceWithHistoricalJobs(2);
         Workspace largeWorkspace = seedWorkspaceWithHistoricalJobs(25);
         Template template = seedPlanTemplate();
-        String token = generatePAT("TERRAKUBE_DEVELOPERS");
+        String token = seedJobPlannerToken();
 
         int smallSqlCount = createJobAndCountTotalSql(smallWorkspace, template, token);
         int largeSqlCount = createJobAndCountTotalSql(largeWorkspace, template, token);
