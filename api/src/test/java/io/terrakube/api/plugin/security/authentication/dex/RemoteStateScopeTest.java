@@ -48,7 +48,7 @@ class RemoteStateScopeTest {
         step.setJob(job);
         step.setStatus(JobStatus.running);
         var steps = mock(StepRepository.class);
-        when(steps.findById(step.getId())).thenReturn(Optional.of(step));
+        when(steps.findByIdWithJob(step.getId())).thenReturn(Optional.of(step));
         var properties = new TokenProperties();
         properties.setInternal(Base64.getUrlEncoder().encodeToString(new byte[64]));
         var token = new InternalTokenMintingService(properties.getInternal(), 5, 360)

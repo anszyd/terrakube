@@ -108,7 +108,7 @@ public interface WorkspaceRepository extends JpaRepository<Workspace, UUID> {
     @Query("update workspace w set w.driftConsecutiveFailures = 0, w.driftAutoPaused = false where w.id = :id")
     int resetDriftFailures(@Param("id") UUID id);
 
-    @Query("select w from workspace w left join fetch w.organization left join fetch w.project where w.id = :id")
+    @Query("select w from workspace w left join fetch w.organization o left join fetch o.defaultAgent left join fetch w.project p left join fetch p.defaultAgent left join fetch w.agent where w.id = :id")
     Optional<Workspace> findByIdWithExecutionHierarchy(@Param("id") UUID id);
 
     @Query("select w from workspace w left join fetch w.vcs where w.id = :id")

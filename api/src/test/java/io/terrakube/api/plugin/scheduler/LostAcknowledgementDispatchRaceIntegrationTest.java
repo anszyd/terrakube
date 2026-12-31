@@ -415,7 +415,7 @@ class LostAcknowledgementDispatchRaceIntegrationTest {
     void silent202ReadTimeoutAfterExecutorCompletedStepReconcilesJobAndRetainsDispatchClaim() {
         SeededRun seeded = seedPendingStep400AfterCompletedApply();
         // Materialize the pre-dispatch snapshot exactly as ScheduleJob.execute() does before HTTP I/O.
-        Job detachedBeforeDispatch = jobRepository.findById(seeded.jobId()).orElseThrow();
+        Job detachedBeforeDispatch = jobRepository.findByIdWithExecutionContext(seeded.jobId()).orElseThrow();
 
         NEXT_RESPONDER.set(client -> {
             // Exact Job 62 reproduction: executor accepts and completes Step 400 in PostgreSQL while
@@ -445,7 +445,7 @@ class LostAcknowledgementDispatchRaceIntegrationTest {
     @Test
     void lateExecutionErrorAfterExecutorCompletedStepDoesNotOverwriteCompletedRunToFailed() {
         SeededRun seeded = seedPendingStep400AfterCompletedApply();
-        Job detachedBeforeDispatch = jobRepository.findById(seeded.jobId()).orElseThrow();
+        Job detachedBeforeDispatch = jobRepository.findByIdWithExecutionContext(seeded.jobId()).orElseThrow();
 
         NEXT_RESPONDER.set(client -> {
             // Exercises the atomic failDispatched SQL CAS directly: even if a non-retryable upstream
@@ -475,7 +475,7 @@ class LostAcknowledgementDispatchRaceIntegrationTest {
     @Test
     void truncated202BodyDuringGitCloneNeverFlashesFailedOrCorruptsStepNameWhenStepLaterAutoHealsToCompleted() {
         SeededRun seeded = seedPendingStep400AfterCompletedApply();
-        Job detachedBeforeDispatch = jobRepository.findById(seeded.jobId()).orElseThrow();
+        Job detachedBeforeDispatch = jobRepository.findByIdWithExecutionContext(seeded.jobId()).orElseThrow();
 
         NEXT_RESPONDER.set(client -> {
             // Stage 1 (t ~ 0.2s): Executor returns HTTP 202 Accepted headers while still cloning the
@@ -501,7 +501,7 @@ class LostAcknowledgementDispatchRaceIntegrationTest {
         // permanently corrupted ("Error sending to executor: ... 202 Accepted from POST ...") and had
         // already sent a false failed commit status to GitLab in Stage 1.
         simulateExecutorCompletingStepInDatabase(seeded.jobId(), seeded.step400Id());
-        boolean finalDeschedule = scheduleJob.runExecution(jobRepository.findById(seeded.jobId()).orElseThrow());
+        boolean finalDeschedule = scheduleJob.runExecution(jobRepository.findByIdWithExecutionContext(seeded.jobId()).orElseThrow());
 
         Job finalJob = jobRepository.findById(seeded.jobId()).orElseThrow();
         Step finalStep400 = stepRepository.findById(seeded.step400Id()).orElseThrow();
@@ -541,7 +541,7 @@ class LostAcknowledgementDispatchRaceIntegrationTest {
         }
 
         SeededRun seeded = seedPendingStep400AfterCompletedApply();
-        Job detachedBeforeDispatch = jobRepository.findById(seeded.jobId()).orElseThrow();
+        Job detachedBeforeDispatch = jobRepository.findByIdWithExecutionContext(seeded.jobId()).orElseThrow();
 
         List<ByteBuf> pinnedDirectBuffers = new ArrayList<>();
         AtomicReference<Socket> activeClient = new AtomicReference<>();
@@ -631,7 +631,7 @@ class LostAcknowledgementDispatchRaceIntegrationTest {
 
         // Stage 2: Executor finishes Step 400 and triggers ScheduleJob reconciliation (auto-heal).
         simulateExecutorCompletingStepInDatabase(seeded.jobId(), seeded.step400Id());
-        boolean finalDeschedule = scheduleJob.runExecution(jobRepository.findById(seeded.jobId()).orElseThrow());
+        boolean finalDeschedule = scheduleJob.runExecution(jobRepository.findByIdWithExecutionContext(seeded.jobId()).orElseThrow());
 
         Job finalJob = jobRepository.findById(seeded.jobId()).orElseThrow();
         Step finalStep400 = stepRepository.findById(seeded.step400Id()).orElseThrow();
@@ -663,7 +663,7 @@ class LostAcknowledgementDispatchRaceIntegrationTest {
     @Test
     void genuineExecutor500WhileStepStillPendingFailsJobAndStepCleanly() {
         SeededRun seeded = seedPendingStep400AfterCompletedApply();
-        Job detachedBeforeDispatch = jobRepository.findById(seeded.jobId()).orElseThrow();
+        Job detachedBeforeDispatch = jobRepository.findByIdWithExecutionContext(seeded.jobId()).orElseThrow();
 
         NEXT_RESPONDER.set(client -> {
             OutputStream out = client.getOutputStream();

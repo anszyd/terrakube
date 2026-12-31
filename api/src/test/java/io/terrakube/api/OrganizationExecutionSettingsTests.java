@@ -298,7 +298,7 @@ class OrganizationExecutionSettingsTests extends ServerApplicationTests {
         assertThat(patchWorkspace(token, path,
                 "\"attributes\":{\"inheritExecutionMode\":true,\"executionMode\":\"local\"}")).isEqualTo(204);
         assertThat(patchWorkspace(token, path, "\"attributes\":{\"inheritExecutionMode\":false}")).isEqualTo(409);
-        assertThat(workspaceRepository.findById(workspace.getId()).orElseThrow().getEffectiveExecutionMode())
+        assertThat(workspaceRepository.findByIdWithExecutionHierarchy(workspace.getId()).orElseThrow().getEffectiveExecutionMode())
                 .isEqualTo(ExecutionMode.remote);
     }
 
@@ -558,7 +558,7 @@ class OrganizationExecutionSettingsTests extends ServerApplicationTests {
                 .body("{\"atomic:operations\":[" + workspaceUpdate + "," + projectUpdate + "]}")
                 .post("/api/v1/operations").then().extract().statusCode();
         assertThat(status).isIn(200, 204);
-        assertThat(workspaceRepository.findById(workspace.getId()).orElseThrow().getEffectiveExecutionMode())
+        assertThat(workspaceRepository.findByIdWithExecutionHierarchy(workspace.getId()).orElseThrow().getEffectiveExecutionMode())
                 .isEqualTo(ExecutionMode.remote);
     }
 
@@ -606,7 +606,7 @@ class OrganizationExecutionSettingsTests extends ServerApplicationTests {
                 .body("{\"atomic:operations\":[" + operations + "]}")
                 .post("/api/v1/operations").then().extract().statusCode();
         assertThat(status).isEqualTo(409);
-        assertThat(workspaceRepository.findById(workspace.getId()).orElseThrow().getEffectiveExecutionMode())
+        assertThat(workspaceRepository.findByIdWithExecutionHierarchy(workspace.getId()).orElseThrow().getEffectiveExecutionMode())
                 .isEqualTo(ExecutionMode.remote);
     }
 
@@ -866,13 +866,13 @@ class OrganizationExecutionSettingsTests extends ServerApplicationTests {
         PersistentExecutorService executor = new PersistentExecutorService("http://default", null, null, "unused");
         executor.setAgentUrlValidator(new AgentUrlValidator(false));
         Job job = new Job();
-        job.setWorkspace(workspaceRepository.findById(workspace.getId()).orElseThrow());
+        job.setWorkspace(workspaceRepository.findByIdWithExecutionHierarchy(workspace.getId()).orElseThrow());
         assertThat((String) ReflectionTestUtils.invokeMethod(executor, "getExecutorUrl", job))
                 .isEqualTo("http://127.0.0.2:8090/api/v1/terraform-rs");
 
         project.setInheritAgent(true);
         projectRepository.save(project);
-        job.setWorkspace(workspaceRepository.findById(workspace.getId()).orElseThrow());
+        job.setWorkspace(workspaceRepository.findByIdWithExecutionHierarchy(workspace.getId()).orElseThrow());
         assertThat((String) ReflectionTestUtils.invokeMethod(executor, "getExecutorUrl", job))
                 .isEqualTo("http://127.0.0.1:8090/api/v1/terraform-rs");
     }
