@@ -338,20 +338,20 @@ public class Workspace extends GenericAuditFields {
     @LifeCycleHookBinding(operation = LifeCycleHookBinding.Operation.UPDATE, phase = LifeCycleHookBinding.TransactionPhase.POSTCOMMIT, hook = WorkspaceProjectTagHook.class)
     @LifeCycleHookBinding(operation = LifeCycleHookBinding.Operation.UPDATE, phase = LifeCycleHookBinding.TransactionPhase.PREFLUSH, hook = WorkspaceExecutionModeHook.class)
     @UpdatePermission(expression = "team manage workspace OR team project limited reassign workspace")
-    @ManyToOne
+    @ManyToOne(fetch = FetchType.LAZY)
     private Project project;
 
     @LifeCycleHookBinding(operation = LifeCycleHookBinding.Operation.UPDATE, phase = LifeCycleHookBinding.TransactionPhase.PRECOMMIT, hook = WorkspaceManageHook.class)
-    @ManyToOne
+    @ManyToOne(fetch = FetchType.LAZY)
     private Vcs vcs;
 
     @LifeCycleHookBinding(operation = LifeCycleHookBinding.Operation.UPDATE, phase = LifeCycleHookBinding.TransactionPhase.PRECOMMIT, hook = WorkspaceManageHook.class)
-    @OneToOne
+    @OneToOne(fetch = FetchType.LAZY)
     private Ssh ssh;
 
     @LifeCycleHookBinding(operation = LifeCycleHookBinding.Operation.UPDATE, phase = LifeCycleHookBinding.TransactionPhase.PREFLUSH, hook = WorkspaceAgentAssignmentHook.class)
     @LifeCycleHookBinding(operation = LifeCycleHookBinding.Operation.UPDATE, phase = LifeCycleHookBinding.TransactionPhase.PRECOMMIT, hook = WorkspaceManageHook.class)
-    @OneToOne
+    @OneToOne(fetch = FetchType.LAZY)
     private Agent agent;
     
     // The database permits multiple legacy rows. Load them only when the webhook is requested.

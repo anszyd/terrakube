@@ -51,6 +51,19 @@ public class ProtectedFieldElideConfiguration {
     }
 
     @Bean
+    public EntityDictionary entityDictionary(EntityDictionary.EntityDictionaryBuilder builder) {
+        EntityDictionary base = builder.build();
+        return new HibernateProxyAwareEntityDictionary(
+                base.getCheckMappings(),
+                base.getRoleChecks(),
+                base.getInjector(),
+                base.getSerdeLookup(),
+                base.getEntitiesToExclude(),
+                base.getScanner(),
+                base.getIdObfuscator());
+    }
+
+    @Bean
     public RefreshableElide refreshableElide(ElideSettingsBuilder elideSettingsBuilder, EntityDictionary dictionary,
                                              TransactionRegistry transactionRegistry, PolicyProjectAccess access) {
         return new RefreshableElide(new ProtectedFieldGuardElide(elideSettingsBuilder.build(), transactionRegistry,

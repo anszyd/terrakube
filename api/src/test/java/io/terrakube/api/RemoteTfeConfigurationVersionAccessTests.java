@@ -51,14 +51,14 @@ class RemoteTfeConfigurationVersionAccessTests extends ServerApplicationTests {
 
     @AfterEach
     void cleanup() {
-        stepRepository.findAll().stream()
-                .filter(step -> step.getJob() != null && step.getJob().getWorkspace() != null
-                        && workspaces.stream().anyMatch(workspace -> workspace.getId().equals(step.getJob().getWorkspace().getId())))
-                .forEach(stepRepository::delete);
-        jobRepository.findAll().stream()
+        List<Job> workspaceJobs = jobRepository.findAll().stream()
                 .filter(job -> job.getWorkspace() != null
                         && workspaces.stream().anyMatch(workspace -> workspace.getId().equals(job.getWorkspace().getId())))
-                .forEach(jobRepository::delete);
+                .toList();
+        for (Job job : workspaceJobs) {
+            stepRepository.deleteAll(stepRepository.findByJobId(job.getId()));
+            jobRepository.delete(job);
+        }
         contentRepository.deleteAll(contents);
         accessRepository.deleteAll(accesses);
         projectAccessRepository.deleteAll(projectAccesses);

@@ -111,6 +111,9 @@ public interface WorkspaceRepository extends JpaRepository<Workspace, UUID> {
     @Query("select w from workspace w left join fetch w.organization left join fetch w.project where w.id = :id")
     Optional<Workspace> findByIdWithExecutionHierarchy(@Param("id") UUID id);
 
+    @Query("select w from workspace w left join fetch w.vcs where w.id = :id")
+    Optional<Workspace> findByIdWithVcs(@Param("id") UUID id);
+
     /**
      * Returns a page of eligible workspaces opted into nightly batch drift detection ordered oldest-checked first.
      */
@@ -305,7 +308,7 @@ public interface WorkspaceRepository extends JpaRepository<Workspace, UUID> {
 
     List<Workspace> findAllByProject_Id(UUID projectId);
 
-    @Query("SELECT w FROM workspace w JOIN FETCH w.webhookRows "
+    @Query("SELECT w FROM workspace w JOIN FETCH w.webhookRows LEFT JOIN FETCH w.vcs "
             + "WHERE EXISTS (SELECT wh.id FROM webhook wh WHERE wh.workspace = w AND wh.migratedV2 = true)")
     List<Workspace> findAllWithMigratedWebhook();
 

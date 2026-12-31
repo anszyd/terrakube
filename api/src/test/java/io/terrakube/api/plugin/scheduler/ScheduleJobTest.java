@@ -178,6 +178,7 @@ public class ScheduleJobTest {
         lenient().doReturn(1).when(jobRepository).markDispatched(anyInt(), any(), any());
         lenient().doReturn(1).when(jobRepository).failDispatched(anyInt(), any(), any());
         lenient().doReturn(Optional.empty()).when(jobRepository).findById(anyInt());
+        lenient().doReturn(Optional.empty()).when(jobRepository).findByIdWithExecutionContext(anyInt());
         lenient().doReturn(Optional.empty()).when(stepRepository).findById(any());
         lenient().doNothing().when(scheduleJobService).wakeQueueHead();
         lenient().doNothing().when(scheduleJobService).onDispatched(anyInt());
@@ -1845,7 +1846,7 @@ public class ScheduleJobTest {
         doReturn(scheduler).when(context).getScheduler();
         doReturn(true).when(scheduler).deleteJob(any(JobKey.class));
 
-        doReturn(Optional.empty()).when(jobRepository).findById(4711);
+        doReturn(Optional.empty()).when(jobRepository).findByIdWithExecutionContext(4711);
 
         Assertions.assertDoesNotThrow(() -> subject().execute(context));
 
@@ -1865,7 +1866,7 @@ public class ScheduleJobTest {
         doReturn(jobDetail).when(context).getJobDetail();
         doReturn(dataMap).when(jobDetail).getJobDataMap();
         doReturn(scheduler).when(context).getScheduler();
-        doReturn(Optional.empty()).when(jobRepository).findById(4711);
+        doReturn(Optional.empty()).when(jobRepository).findByIdWithExecutionContext(4711);
 
         subject().execute(context);
 
@@ -1883,7 +1884,7 @@ public class ScheduleJobTest {
         doReturn(jobDetail).when(context).getJobDetail();
         doReturn(dataMap).when(jobDetail).getJobDataMap();
         doReturn(scheduler).when(context).getScheduler();
-        doReturn(Optional.empty()).when(jobRepository).findById(4711);
+        doReturn(Optional.empty()).when(jobRepository).findByIdWithExecutionContext(4711);
 
         subject().execute(context);
 
@@ -1954,7 +1955,7 @@ public class ScheduleJobTest {
         doReturn(job.getStep()).when(stepRepository).findByJobId(anyInt());
         doReturn(null).when(stepRepository).save(any());
         doNothing().when(gitLabWebhookService).sendCommitStatus(any(), any(), any());
-        doReturn(Optional.of(job)).when(jobRepository).findById(job.getId());
+        doReturn(Optional.of(job)).when(jobRepository).findByIdWithExecutionContext(job.getId());
         lenient().doReturn(true).when(redisTemplate).delete(anyString());
 
         JobDataMap jobDataMap = new JobDataMap();
@@ -1974,7 +1975,7 @@ public class ScheduleJobTest {
         subject().execute(jobExecutionContext);
 
         inOrder.verify(valueOperations).setIfAbsent(any(), any(), any(Duration.class)); // lock acquired
-        inOrder.verify(jobRepository).findById(job.getId());                            // job loaded
+        inOrder.verify(jobRepository).findByIdWithExecutionContext(job.getId());        // job loaded
         inOrder.verify(workspaceRepository).updateLastJobStatus(any(), any(), any()); // status update committed before the lock is released
         inOrder.verify(redisTemplate).execute(any(RedisScript.class), eq(List.of(ExecutionLease.lockKey(job.getId()))), any(Object[].class)); // lock released last
     }

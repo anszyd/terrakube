@@ -25,7 +25,10 @@ public interface StepRepository extends JpaRepository<Step, UUID> {
 
     Optional<Step> findFirstByJobIdOrderByStepNumber(int jobId);
 
-    @Query("SELECT s FROM step s WHERE s.deliveryState = :state AND (s.leaseUntil IS NULL OR s.leaseUntil < :now)")
+    @Query("SELECT s FROM step s LEFT JOIN FETCH s.job j LEFT JOIN FETCH j.organization LEFT JOIN FETCH j.workspace WHERE s.id = :id")
+    Optional<Step> findByIdWithJob(@Param("id") UUID id);
+
+    @Query("SELECT s FROM step s LEFT JOIN FETCH s.job j LEFT JOIN FETCH j.organization LEFT JOIN FETCH j.workspace WHERE s.deliveryState = :state AND (s.leaseUntil IS NULL OR s.leaseUntil < :now)")
     List<Step> findByDeliveryStateAndLeaseUntilBefore(
             @Param("state") DeliveryState state,
             @Param("now") Date now,

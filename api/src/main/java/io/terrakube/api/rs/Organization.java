@@ -147,7 +147,7 @@ public class Organization {
 
     @UpdatePermission(expression = "user is a superuser OR team manage organization execution settings")
     @LifeCycleHookBinding(operation = LifeCycleHookBinding.Operation.UPDATE, phase = LifeCycleHookBinding.TransactionPhase.PREFLUSH, hook = OrganizationExecutionSettingsHook.class)
-    @ManyToOne
+    @ManyToOne(fetch = FetchType.LAZY)
     @JoinColumn(name = "default_agent_id")
     private Agent defaultAgent;
 

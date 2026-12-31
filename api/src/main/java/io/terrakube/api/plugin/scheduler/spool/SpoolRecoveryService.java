@@ -101,7 +101,7 @@ public class SpoolRecoveryService {
         String leaseOwner = step.getLeaseOwner();
         Job job = step.getJob();
         if (job == null && step.getId() != null) {
-            Optional<Step> freshStep = stepRepository.findById(step.getId());
+            Optional<Step> freshStep = stepRepository.findByIdWithJob(step.getId());
             if (freshStep.isPresent()) {
                 step = freshStep.get();
                 if (leaseOwner != null) {

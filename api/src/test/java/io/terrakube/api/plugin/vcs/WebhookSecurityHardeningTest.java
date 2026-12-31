@@ -287,7 +287,7 @@ class WebhookSecurityHardeningTest {
         Workspace workspace = new Workspace();
         workspace.setId(workspaceId);
         workspace.setVcs(vcs);
-        when(workspaceRepository.findById(workspaceId)).thenReturn(Optional.of(workspace));
+        when(workspaceRepository.findByIdWithVcs(workspaceId)).thenReturn(Optional.of(workspace));
 
         BitBucketWebhookService bitbucketService = new BitBucketWebhookService(Vcs::getAccessToken,
                 workspaceRepository, objectMapper, WebClient.builder());
@@ -367,7 +367,7 @@ class WebhookSecurityHardeningTest {
         Workspace workspace = new Workspace();
         workspace.setId(workspaceId);
         workspace.setVcs(vcs);
-        when(workspaceRepository.findById(workspaceId)).thenReturn(Optional.of(workspace));
+        when(workspaceRepository.findByIdWithVcs(workspaceId)).thenReturn(Optional.of(workspace));
 
         BitBucketWebhookService bitbucketService = new BitBucketWebhookService(Vcs::getAccessToken,
                 workspaceRepository, objectMapper, WebClient.builder());

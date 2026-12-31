@@ -317,6 +317,7 @@ public class StateService {
       return false;
    }
 
+   @Transactional(readOnly = true)
    public boolean isStepWriteAuthorized(UUID stepId) {
       if (stepId == null || stepRepository == null || tclService == null) {
          return false;
