@@ -27,6 +27,13 @@ import java.util.UUID;
  */
 public class ProtectedFieldGuardDataStore implements DataStore {
 
+    private static final ThreadLocal<Integer> TO_MANY_READ_DEPTH = new ThreadLocal<>();
+
+    static boolean isInToManyRead() {
+        Integer depth = TO_MANY_READ_DEPTH.get();
+        return depth != null && depth > 0;
+    }
+
     private final DataStore delegate;
 
     private final PolicyProjectAccess access;
@@ -87,7 +94,17 @@ public class ProtectedFieldGuardDataStore implements DataStore {
         public <T, R> DataStoreIterable<R> getToManyRelation(DataStoreTransaction relationTx, T entity,
                                                              Relationship relationship, RequestScope scope) {
             checkLoad(relationship.getProjection(), scope);
-            return super.getToManyRelation(relationTx, entity, relationship, scope);
+            Integer previous = TO_MANY_READ_DEPTH.get();
+            TO_MANY_READ_DEPTH.set(previous == null ? 1 : previous + 1);
+            try {
+                return super.getToManyRelation(relationTx, entity, relationship, scope);
+            } finally {
+                if (previous == null || previous == 0) {
+                    TO_MANY_READ_DEPTH.remove();
+                } else {
+                    TO_MANY_READ_DEPTH.set(previous);
+                }
+            }
         }
 
         @Override
