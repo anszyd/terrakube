@@ -4,9 +4,8 @@ import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import io.jsonwebtoken.io.Decoders;
 import io.jsonwebtoken.security.Keys;
+import io.terrakube.api.plugin.security.federated.FederatedLookupService;
 import io.terrakube.api.plugin.security.federated.FederatedTokenClaims;
-import io.terrakube.api.repository.FederatedRepository;
-
 import io.terrakube.api.repository.PatRepository;
 import io.terrakube.api.repository.TeamTokenRepository;
 import io.terrakube.api.rs.federated.Federated;
@@ -54,8 +53,8 @@ import java.util.concurrent.ConcurrentHashMap;
 @Slf4j
 public class DexAuthenticationManagerResolver implements AuthenticationManagerResolver<HttpServletRequest> {
 
-    private static final String jwtTypePat = "Terrakube";
-    private static final String jwtTypeInternal = "TerrakubeInternal";
+    private static final String jwtTypePat = FederatedTokenClaims.TERRAKUBE_PAT_ISSUER;
+    private static final String jwtTypeInternal = FederatedTokenClaims.TERRAKUBE_INTERNAL_ISSUER;
     private String dexIssuerUri;
     private String mcpIssuer;
     private List<String> dexAudiences;
@@ -63,7 +62,7 @@ public class DexAuthenticationManagerResolver implements AuthenticationManagerRe
     private String internalJwtSecret;
     private PatRepository patRepository;
     private TeamTokenRepository teamTokenRepository;
-    private FederatedRepository federatedRepository;
+    private FederatedLookupService federatedLookupService;
     private StepRepository stepRepository;
     private ObjectMapper objectMapper;
 
@@ -79,20 +78,36 @@ public class DexAuthenticationManagerResolver implements AuthenticationManagerRe
         if (issuer.equals(mcpIssuer)) {
             throw new BadCredentialsException("MCP credentials are restricted to the MCP endpoint");
         }
+        // Short-circuit Terrakube's own HMAC-signed issuers before querying the federated table.
+        if (jwtTypePat.equals(issuer)) {
+            // Only Terrakube-issued PAT and team tokens are stored in the revocation tables. External
+            // OIDC providers are free to use a non-UUID jti and must never be rejected for doing so.
+            if (!isTokenActive(claimAsString(tokenAttributes, "jti"))) {
+                // A Terrakube token without an active row (revoked, unknown or missing jti) is rejected.
+                throw new BadCredentialsException("Token is revoked or unknown");
+            }
+            log.debug("Using Terrakube Authentication Provider");
+            ProviderManager delegate = new ProviderManager(
+                    new JwtAuthenticationProvider(getJwtEncoder(jwtTypePat)));
+            return authentication -> {
+                Authentication result = delegate.authenticate(authentication);
+                stampLastUsed(result);
+                return result;
+            };
+        }
+
+        if (jwtTypeInternal.equals(issuer)) {
+            log.debug("Using Terrakube Internal Authentication Provider");
+            return new ProviderManager(new JwtAuthenticationProvider(getJwtEncoder(jwtTypeInternal)));
+        }
+
         List<String> audiences = FederatedTokenClaims.audiences(tokenAttributes);
         log.debug("Issuer: {} Audiences: {}", issuer, audiences);
-
-        // Only Terrakube-issued PAT and team tokens are stored in the revocation tables. External
-        // OIDC providers are free to use a non-UUID jti and must never be rejected for doing so.
-        if (jwtTypePat.equals(issuer) && !isTokenActive(claimAsString(tokenAttributes, "jti"))) {
-            // A Terrakube token without an active row (revoked, unknown or missing jti) is rejected.
-            throw new BadCredentialsException("Token is revoked or unknown");
-        }
 
         boolean federatedCredentialFound = false;
         for (String audience : audiences) {
             List<Federated> federatedCredentials =
-                    federatedRepository.findAllByIssuerUrlAndAudience(issuer, audience);
+                    federatedLookupService.findAllByIssuerUrlAndAudience(issuer, audience, request);
             federatedCredentialFound |= !federatedCredentials.isEmpty();
             for (Federated federated : federatedCredentials) {
                 if (FederatedClaimMatcher.matchesClaims(federated, tokenAttributes)) {
@@ -108,26 +123,8 @@ public class DexAuthenticationManagerResolver implements AuthenticationManagerRe
             throw new BadCredentialsException("Federated token is not authorized");
         }
 
-        return switch (issuer) {
-            case jwtTypePat -> {
-                log.debug("Using Terrakube Authentication Provider");
-                ProviderManager delegate = new ProviderManager(
-                        new JwtAuthenticationProvider(getJwtEncoder(jwtTypePat)));
-                yield authentication -> {
-                    Authentication result = delegate.authenticate(authentication);
-                    stampLastUsed(result);
-                    return result;
-                };
-            }
-            case jwtTypeInternal -> {
-                log.debug("Using Terrakube Internal Authentication Provider");
-                yield new ProviderManager(new JwtAuthenticationProvider(getJwtEncoder(jwtTypeInternal)));
-            }
-            default -> {
-                log.debug("Using Dex JWT Authentication Provider");
-                yield new ProviderManager(new JwtAuthenticationProvider(getDexDecoder()));
-            }
-        };
+        log.debug("Using Dex JWT Authentication Provider");
+        return new ProviderManager(new JwtAuthenticationProvider(getDexDecoder()));
     }
 
     // An empty dexAudiences list keeps the previous behaviour (issuer and expiry checks only).

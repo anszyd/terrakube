@@ -39,7 +39,7 @@ public class Federated {
     @NotBlank(message = "audience is required")
     String audience;
 
-    @OneToMany(mappedBy = "federated", fetch = FetchType.EAGER)
+    @OneToMany(mappedBy = "federated", fetch = FetchType.LAZY)
     private List<FederatedClaim> claims;
 
 }

@@ -1,5 +1,6 @@
 package io.terrakube.api.plugin.security.authentication.dex;
 
+import io.terrakube.api.plugin.security.federated.FederatedLookupService;
 import io.terrakube.api.repository.FederatedRepository;
 import io.terrakube.api.repository.PatRepository;
 import io.terrakube.api.repository.StepRepository;
@@ -11,7 +12,10 @@ import io.terrakube.api.rs.job.step.Step;
 import io.terrakube.api.rs.token.group.Group;
 import io.terrakube.api.rs.token.pat.Pat;
 import jakarta.servlet.http.HttpServletRequest;
+import org.springframework.mock.web.MockHttpServletRequest;
 import org.springframework.security.core.AuthenticationException;
+import org.springframework.web.context.request.RequestContextHolder;
+import org.springframework.web.context.request.ServletRequestAttributes;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.Mock;
@@ -37,6 +41,9 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.times;
+import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
 @ExtendWith(MockitoExtension.class)
@@ -72,7 +79,7 @@ class DexAuthenticationManagerResolverTest {
                 .internalJwtSecret(Base64.getUrlEncoder().encodeToString("internal-secret-internal-secret".getBytes()))
                 .patRepository(patRepository)
                 .teamTokenRepository(teamTokenRepository)
-                .federatedRepository(federatedRepository)
+                .federatedLookupService(new FederatedLookupService(federatedRepository))
                 .stepRepository(stepRepository)
                 .objectMapper(new com.fasterxml.jackson.databind.ObjectMapper()).build();
     }
@@ -220,7 +227,7 @@ class DexAuthenticationManagerResolverTest {
                 .internalJwtSecret(secret)
                 .patRepository(patRepository)
                 .teamTokenRepository(teamTokenRepository)
-                .federatedRepository(federatedRepository)
+                .federatedLookupService(new FederatedLookupService(federatedRepository))
                 .objectMapper(new com.fasterxml.jackson.databind.ObjectMapper()).build();
 
         String token = createSignedToken("Terrakube", secret);
@@ -244,7 +251,7 @@ class DexAuthenticationManagerResolverTest {
                 .internalJwtSecret(secret)
                 .patRepository(patRepository)
                 .teamTokenRepository(teamTokenRepository)
-                .federatedRepository(federatedRepository)
+                .federatedLookupService(new FederatedLookupService(federatedRepository))
                 .objectMapper(new com.fasterxml.jackson.databind.ObjectMapper()).build();
 
         String token = createSignedToken("Terrakube", secret);
@@ -268,7 +275,7 @@ class DexAuthenticationManagerResolverTest {
                 .internalJwtSecret(secret)
                 .patRepository(patRepository)
                 .teamTokenRepository(teamTokenRepository)
-                .federatedRepository(federatedRepository)
+                .federatedLookupService(new FederatedLookupService(federatedRepository))
                 .objectMapper(new com.fasterxml.jackson.databind.ObjectMapper()).build();
 
         String token = createSignedToken("Terrakube", secret);
@@ -292,7 +299,7 @@ class DexAuthenticationManagerResolverTest {
                 .internalJwtSecret(secret)
                 .patRepository(patRepository)
                 .teamTokenRepository(teamTokenRepository)
-                .federatedRepository(federatedRepository)
+                .federatedLookupService(new FederatedLookupService(federatedRepository))
                 .objectMapper(new com.fasterxml.jackson.databind.ObjectMapper()).build();
 
         String token = createSignedToken("TerrakubeInternal", secret);
@@ -343,7 +350,7 @@ class DexAuthenticationManagerResolverTest {
                 .internalJwtSecret(secret)
                 .patRepository(patRepository)
                 .teamTokenRepository(teamTokenRepository)
-                .federatedRepository(federatedRepository)
+                .federatedLookupService(new FederatedLookupService(federatedRepository))
                 .stepRepository(stepRepository)
                 .objectMapper(new com.fasterxml.jackson.databind.ObjectMapper()).build();
 
@@ -373,7 +380,7 @@ class DexAuthenticationManagerResolverTest {
                 .internalJwtSecret(secret)
                 .patRepository(patRepository)
                 .teamTokenRepository(teamTokenRepository)
-                .federatedRepository(federatedRepository)
+                .federatedLookupService(new FederatedLookupService(federatedRepository))
                 .stepRepository(stepRepository)
                 .objectMapper(new com.fasterxml.jackson.databind.ObjectMapper()).build();
 
@@ -402,7 +409,7 @@ class DexAuthenticationManagerResolverTest {
                 .internalJwtSecret(secret)
                 .patRepository(patRepository)
                 .teamTokenRepository(teamTokenRepository)
-                .federatedRepository(federatedRepository)
+                .federatedLookupService(new FederatedLookupService(federatedRepository))
                 .stepRepository(stepRepository)
                 .objectMapper(new com.fasterxml.jackson.databind.ObjectMapper()).build();
 
@@ -421,7 +428,7 @@ class DexAuthenticationManagerResolverTest {
                 .internalJwtSecret(Base64.getUrlEncoder().encodeToString("internal-secret-internal-secret-x".getBytes()))
                 .patRepository(patRepository)
                 .teamTokenRepository(teamTokenRepository)
-                .federatedRepository(federatedRepository)
+                .federatedLookupService(new FederatedLookupService(federatedRepository))
                 .objectMapper(new com.fasterxml.jackson.databind.ObjectMapper()).build();
     }
 
@@ -519,7 +526,7 @@ class DexAuthenticationManagerResolverTest {
                 .dexAudiences(accepted)
                 .patRepository(patRepository)
                 .teamTokenRepository(teamTokenRepository)
-                .federatedRepository(federatedRepository)
+                .federatedLookupService(new FederatedLookupService(federatedRepository))
                 .objectMapper(new com.fasterxml.jackson.databind.ObjectMapper()).build()
                 .resolve(dexTokenRequest());
     }
@@ -558,6 +565,84 @@ class DexAuthenticationManagerResolverTest {
             AuthenticationManager manager = dexManagerWithAudiences(List.of(), decoder, jwtDecoders);
 
             assertThat(manager.authenticate(new BearerTokenAuthenticationToken("dex-token")).isAuthenticated()).isTrue();
+        }
+    }
+
+    @Test
+    void resolve_patToken_skipsFederatedLookup() {
+        String secret = randomSecret();
+        String token = createSignedToken("Terrakube", secret);
+        when(patRepository.findById(any(UUID.class))).thenReturn(Optional.of(new Pat()));
+
+        AuthenticationManager manager = patResolver(secret).resolve(mockTokenRequest(token));
+
+        assertThat(manager).isNotNull();
+        verifyNoInteractions(federatedRepository);
+    }
+
+    @Test
+    void resolve_internalToken_skipsFederatedLookup() {
+        String secret = randomSecret();
+        String token = createSignedToken("TerrakubeInternal", secret);
+        DexAuthenticationManagerResolver resolver = DexAuthenticationManagerResolver.builder()
+                .dexIssuerUri("https://dummy-dex-issuer")
+                .patJwtSecret(secret)
+                .internalJwtSecret(secret)
+                .patRepository(patRepository)
+                .teamTokenRepository(teamTokenRepository)
+                .federatedLookupService(new FederatedLookupService(federatedRepository))
+                .objectMapper(new com.fasterxml.jackson.databind.ObjectMapper()).build();
+
+        AuthenticationManager manager = resolver.resolve(mockTokenRequest(token));
+
+        assertThat(manager).isNotNull();
+        verifyNoInteractions(federatedRepository);
+    }
+
+    @Test
+    void resolve_federatedToken_sharesMemoWithAuthorizationOnSameRequest() {
+        FederatedLookupService lookupService = new FederatedLookupService(federatedRepository);
+        Federated credential = federated("team-a", "repository", "acme/service-a");
+        when(federatedRepository.findAllByIssuerUrlAndAudience(
+                "https://token.actions.githubusercontent.com", "terrakube"))
+                .thenReturn(List.of(credential));
+
+        DexAuthenticationManagerResolver resolver = DexAuthenticationManagerResolver.builder()
+                .dexIssuerUri("https://dummy-dex-issuer")
+                .patJwtSecret(randomSecret())
+                .internalJwtSecret(randomSecret())
+                .patRepository(patRepository)
+                .teamTokenRepository(teamTokenRepository)
+                .federatedLookupService(lookupService)
+                .objectMapper(new com.fasterxml.jackson.databind.ObjectMapper()).build();
+
+        String payloadJson = "{\"iss\":\"https://token.actions.githubusercontent.com\","
+                + "\"aud\":\"terrakube\",\"repository\":\"acme/service-a\"}";
+        String payload = Base64.getUrlEncoder().withoutPadding().encodeToString(payloadJson.getBytes());
+        MockHttpServletRequest request = new MockHttpServletRequest();
+        request.addHeader("authorization", "Bearer header." + payload + ".signature");
+
+        JwtDecoder decoder = mock(JwtDecoder.class);
+        try (MockedStatic<JwtDecoders> jwtDecoders = Mockito.mockStatic(JwtDecoders.class)) {
+            jwtDecoders.when(() -> JwtDecoders.fromIssuerLocation("https://token.actions.githubusercontent.com"))
+                    .thenReturn(decoder);
+
+            assertThat(resolver.resolve(request)).isNotNull();
+
+            // Simulate RequestContextFilter binding the same HttpServletRequest for downstream Elide checks.
+            RequestContextHolder.setRequestAttributes(new ServletRequestAttributes(request));
+            try {
+                List<Federated> authorized = lookupService.findAllAuthorized(java.util.Map.of(
+                        "iss", "https://token.actions.githubusercontent.com",
+                        "aud", "terrakube",
+                        "repository", "acme/service-a"));
+                assertThat(authorized).containsExactly(credential);
+            } finally {
+                RequestContextHolder.resetRequestAttributes();
+            }
+
+            verify(federatedRepository, times(1))
+                    .findAllByIssuerUrlAndAudience("https://token.actions.githubusercontent.com", "terrakube");
         }
     }
 }

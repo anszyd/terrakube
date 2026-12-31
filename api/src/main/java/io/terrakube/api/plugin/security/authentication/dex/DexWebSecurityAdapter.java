@@ -4,8 +4,8 @@ import io.terrakube.api.plugin.announcement.ServerTimeResponseFilter;
 import io.terrakube.api.plugin.logs.StepLogResponses;
 import io.terrakube.api.plugin.token.login.TerraformLoginProperties;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import io.terrakube.api.plugin.security.federated.FederatedLookupService;
 import io.terrakube.api.plugin.token.TokenProperties;
-import io.terrakube.api.repository.FederatedRepository;
 
 import io.terrakube.api.repository.StepRepository;
 import lombok.extern.slf4j.Slf4j;
@@ -112,7 +112,7 @@ public class DexWebSecurityAdapter {
                                                TokenProperties tokenProperties,
                                                ObjectMapper objectMapper,
                                                PatRepository patRepository,
-                                               TeamTokenRepository teamTokenRepository, FederatedRepository federatedRepository,
+                                               TeamTokenRepository teamTokenRepository, FederatedLookupService federatedLookupService,
                                                StepRepository stepRepository) throws Exception {
                 http.cors(Customizer.withDefaults())
                                 .csrf(crsf -> crsf.ignoringRequestMatchers("/remote/tfe/v2/configuration-versions/*",
@@ -172,7 +172,7 @@ public class DexWebSecurityAdapter {
                                                         .internalJwtSecret(tokenProperties.getInternal())
                                                         .patRepository(patRepository)
                                                         .teamTokenRepository(teamTokenRepository)
-                                                        .federatedRepository(federatedRepository)
+                                                        .federatedLookupService(federatedLookupService)
                                                         .stepRepository(stepRepository)
                                                         .objectMapper(objectMapper)
                                                         .build();

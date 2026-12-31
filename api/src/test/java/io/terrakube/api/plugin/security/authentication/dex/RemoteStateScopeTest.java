@@ -2,6 +2,7 @@ package io.terrakube.api.plugin.security.authentication.dex;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
 import io.terrakube.api.plugin.routing.PublicUrls;
+import io.terrakube.api.plugin.security.federated.FederatedLookupService;
 import io.terrakube.api.plugin.security.token.InternalTokenMintingService;
 import io.terrakube.api.plugin.token.TokenProperties;
 import io.terrakube.api.plugin.token.login.TerraformLoginProperties;
@@ -66,7 +67,7 @@ class RemoteStateScopeTest {
                 factory.registerSingleton("mapper", new ObjectMapper());
                 factory.registerSingleton("pat", mock(PatRepository.class));
                 factory.registerSingleton("teams", mock(TeamTokenRepository.class));
-                factory.registerSingleton("federated", mock(FederatedRepository.class));
+                factory.registerSingleton("federated", new FederatedLookupService(mock(FederatedRepository.class)));
             });
             context.refresh();
             var filters = context.getBean("springSecurityFilterChain", Filter.class);
