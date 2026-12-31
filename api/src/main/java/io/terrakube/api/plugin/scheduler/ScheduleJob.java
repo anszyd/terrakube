@@ -711,7 +711,7 @@ public class ScheduleJob implements org.quartz.Job {
     // failDispatched) matched 0 rows, or when an ambiguous post-send timeout occurred while this
     // worker held ExecutionLease (causing JobManageHook's trigger to skip).
     private Optional<Boolean> reconcileProgressedDispatch(Job job, String stepId, boolean casRejected) {
-        Job liveJob = jobRepository.findById(job.getId()).orElse(null);
+        Job liveJob = jobRepository.findByIdWithExecutionContext(job.getId()).orElse(null);
         if (liveJob != null && liveJob.getStatus() == JobStatus.cancelled) {
             job.setStatus(JobStatus.cancelled);
             log.warn("Job {} was cancelled while it was being dispatched, keeping it cancelled", job.getId());
