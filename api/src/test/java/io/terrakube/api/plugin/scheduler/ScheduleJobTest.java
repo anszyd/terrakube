@@ -2716,4 +2716,61 @@ public class ScheduleJobTest {
         verify(pull).owns(job.getId());
         Assertions.assertEquals(JobStatus.running, job.getStatus());
     }
+
+    @Test
+    void waitingApprovalRunDeschedulesStrayRecurringTrigger() {
+        Job job = job(JobStatus.waitingApproval);
+        doReturn(false).when(tclService).isTemplatePlanOnly(any());
+        doReturn(Optional.of(Collections.emptyList()))
+                .when(jobRepository).findByWorkspaceAndStatusNotInAndIdLessThan(any(Workspace.class), anyList(), anyInt());
+        doReturn(1).when(workspaceRepository).updateLastJobStatus(any(), any(), any());
+
+        Assertions.assertTrue(subject().runExecution(job));
+        Assertions.assertEquals(JobStatus.waitingApproval, job.getStatus());
+    }
+
+    @Test
+    void waitingApprovalRunOnLockedWorkspaceStillDeschedulesTrigger() {
+        Job job = job(JobStatus.waitingApproval);
+        job.getWorkspace().setLocked(true);
+
+        Assertions.assertTrue(subject().runExecution(job));
+        Assertions.assertEquals(JobStatus.waitingApproval, job.getStatus());
+    }
+
+    @Test
+    void statusChangeTriggerEnteringWaitingApprovalDeletesBothOneShotAndRecurringTriggers() throws Exception {
+        Job job = job(JobStatus.pending);
+        Flow approvalFlow = new Flow();
+        approvalFlow.setType(FlowType.approval.name());
+        approvalFlow.setTeam("approvers");
+
+        doReturn(Optional.of(job)).when(jobRepository).findById(job.getId());
+        doReturn(false).when(tclService).isTemplatePlanOnly(any());
+        doReturn(Optional.of(Collections.emptyList()))
+                .when(jobRepository).findByWorkspaceAndStatusNotInAndIdLessThan(any(Workspace.class), anyList(), anyInt());
+        doReturn(job).when(tclService).initJobConfiguration(any(Job.class));
+        doReturn(approvalFlow).when(tclService).getNextFlow(any());
+        doReturn(UUID.randomUUID().toString()).when(tclService).getCurrentStepId(any());
+        doReturn(job).when(jobRepository).save(any(Job.class));
+        doReturn(1).when(workspaceRepository).updateLastJobStatus(any(), any(), any());
+
+        String oneShotIdentity = ScheduleJobService.PREFIX_JOB_CONTEXT + job.getId() + "_status-change";
+        JobDetail jobDetail = mock(JobDetail.class);
+        JobDataMap dataMap = new JobDataMap();
+        dataMap.put(ScheduleJob.JOB_ID, job.getId());
+        dataMap.put("isTriggerFromStatusChange", "true");
+        dataMap.put("identity", oneShotIdentity);
+        Scheduler scheduler = mock(Scheduler.class);
+        JobExecutionContext context = mock(JobExecutionContext.class);
+        doReturn(jobDetail).when(context).getJobDetail();
+        doReturn(dataMap).when(jobDetail).getJobDataMap();
+        doReturn(scheduler).when(context).getScheduler();
+
+        subject().execute(context);
+
+        Assertions.assertEquals(JobStatus.waitingApproval, job.getStatus());
+        verify(scheduler, times(1)).deleteJob(new JobKey(oneShotIdentity));
+        verify(scheduler, times(1)).deleteJob(new JobKey(ScheduleJobService.PREFIX_JOB_CONTEXT + job.getId()));
+    }
 }

@@ -44,8 +44,10 @@ public class JobManageHook implements LifeCycleHook<Job> {
                     break;
                 case UPDATE:
                     updateWorkspaceStatus(job);
-                    if(job.getStatus().equals(JobStatus.cancelled)) {
+                    if (job.getStatus().equals(JobStatus.cancelled)) {
                         scheduleJobService.deleteJobContext(job.getId());
+                    } else if (job.getStatus().equals(JobStatus.waitingApproval)) {
+                        scheduleJobService.deleteJobContextTrigger(job.getId());
                     } else {
                         if (!job.getStatus().equals(JobStatus.running)) {
                             log.info("Creating new quartz job");

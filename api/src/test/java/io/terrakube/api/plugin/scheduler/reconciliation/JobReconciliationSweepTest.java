@@ -671,4 +671,70 @@ class JobReconciliationSweepTest {
         org.assertj.core.api.Assertions.assertThat(JobReconciliationSweep.isRedisWithinWarmupPeriod(new Properties())).isTrue();
         org.assertj.core.api.Assertions.assertThat(JobReconciliationSweep.isRedisWithinWarmupPeriod(null)).isTrue();
     }
+
+    @Test
+    void doesNotRecreateTriggerOrAcquireLockForHealthyWaitingApprovalJob() throws Exception {
+        Job waiting = job(60, JobStatus.waitingApproval);
+        doReturn(List.of(waiting)).when(jobRepository)
+                .findAllByStatusInOrderByIdAsc(JobReconciliationSweep.ACTIVE_STATUSES);
+        doReturn(List.of(step(JobStatus.completed))).when(stepRepository).findByJobId(60);
+
+        subject().execute(null);
+
+        // Must neither check/recreate Quartz triggers nor acquire Redis ExecutionLease or reconcile.
+        verify(scheduler, never()).checkExists(any(JobKey.class));
+        verify(scheduleJobService, never()).createJobContext(any());
+        verify(reconciliationService, never()).reconcile(anyInt(), anyBoolean());
+        verify(valueOperations, never()).setIfAbsent(any(), any(), any(java.time.Duration.class));
+    }
+
+    @Test
+    void stillReconcilesWaitingApprovalJobWhenAStepFailed() throws Exception {
+        Job brokenWaiting = job(61, JobStatus.waitingApproval);
+        doReturn(List.of(brokenWaiting)).when(jobRepository)
+                .findAllByStatusInOrderByIdAsc(JobReconciliationSweep.ACTIVE_STATUSES);
+        doReturn(List.of(step(JobStatus.failed))).when(stepRepository).findByJobId(61);
+        doReturn(new ReconciliationResult(61, JobStatus.waitingApproval, DerivedOutcome.FAILED,
+                JobStatus.failed, ReconciliationResult.ReconciliationDisposition.APPLIED, List.of()))
+                .when(reconciliationService).reconcile(61, false);
+
+        subject().execute(null);
+
+        verify(reconciliationService, times(1)).reconcile(61, false);
+        verify(scheduleJobService, never()).createJobContext(any());
+    }
+
+    @Test
+    void stillCancelsOrphanedWaitingApprovalJobWhoseWorkspaceWasDeleted() throws Exception {
+        Job orphanedWaiting = job(62, JobStatus.waitingApproval);
+        orphanedWaiting.setWorkspace(null);
+        Step pendingApply = step(JobStatus.pending);
+        doReturn(List.of(orphanedWaiting)).when(jobRepository)
+                .findAllByStatusInOrderByIdAsc(JobReconciliationSweep.ACTIVE_STATUSES);
+        doReturn(1).when(jobRepository).updateStatusByIdAndStatusIn(
+                JobStatus.cancelled, 62, JobReconciliationSweep.ACTIVE_STATUSES);
+        doReturn(List.of(pendingApply)).when(stepRepository).findByJobId(62);
+        doReturn(pendingApply).when(stepRepository).save(pendingApply);
+
+        subject().execute(null);
+
+        verify(jobRepository, times(1)).updateStatusByIdAndStatusIn(
+                JobStatus.cancelled, 62, JobReconciliationSweep.ACTIVE_STATUSES);
+        assertThat(pendingApply.getStatus()).isEqualTo(JobStatus.cancelled);
+        verify(scheduleJobService, never()).createJobContext(any());
+    }
+
+    @Test
+    void recreatesMissingTriggerOnceApprovedJobHasNoQuartzContext() throws Exception {
+        Job approved = job(63, JobStatus.approved);
+        doReturn(List.of(approved)).when(jobRepository)
+                .findAllByStatusInOrderByIdAsc(JobReconciliationSweep.ACTIVE_STATUSES);
+        doReturn(List.of(step(JobStatus.pending))).when(stepRepository).findByJobId(63);
+        doReturn(false).when(scheduler).checkExists(new JobKey("TerrakubeV2_Job_63"));
+        doNothing().when(scheduleJobService).createJobContext(approved);
+
+        subject().execute(null);
+
+        verify(scheduleJobService, times(1)).createJobContext(approved);
+    }
 }

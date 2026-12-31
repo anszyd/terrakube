@@ -203,6 +203,15 @@ public class JobReconciliationSweep implements org.quartz.Job {
         if (steps.isEmpty() || hasActiveWork) {
             return null;
         }
+        // A waitingApproval job with only completed/notExecuted steps is legitimately waiting on a
+        // human decision, not stuck. Skip acquiring Redis/DB locks every 30s unless a step actually
+        // failed, cancelled, or was rejected (which JobTerminalStateDeriver still reconciles).
+        if (job.getStatus() == JobStatus.waitingApproval && steps.stream().noneMatch(s ->
+                s.getStatus() == JobStatus.failed
+                || s.getStatus() == JobStatus.cancelled
+                || s.getStatus() == JobStatus.rejected)) {
+            return null;
+        }
         Optional<ExecutionLease> lease = ExecutionLease.acquire(redisTemplate, job.getId(), EXECUTION_LOCK_TTL, Duration.ZERO);
         if (lease.isEmpty()) {
             return null; // a live ScheduleJob firing (or another replica's sweep) owns this job now
@@ -282,6 +291,12 @@ public class JobReconciliationSweep implements org.quartz.Job {
             } catch (Exception e) {
                 log.error("Failed to cancel orphaned job {} during sweep: {}", job.getId(), e.getMessage(), e);
             }
+            return;
+        }
+        if (job.getStatus() == JobStatus.waitingApproval) {
+            // waitingApproval jobs wait on human input and are woken via JobManageHook /
+            // RemoteTfeService (on approve/reject/cancel) or InactiveJobs (if a timeout is set).
+            // Never recreate a 30s repeating Quartz trigger while waiting for approval.
             return;
         }
         try {

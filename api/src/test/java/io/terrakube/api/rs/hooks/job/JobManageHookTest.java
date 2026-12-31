@@ -229,4 +229,55 @@ class JobManageHookTest {
         verify(scheduleJobService).createJobContext(job);
         verify(jobStatusPublisher).publish(any(), any());
     }
+
+    @Test
+    void updateToWaitingApprovalRemovesTriggerWithoutCancellingStepsOrSchedulingNow() throws Exception {
+        UUID workspaceId = UUID.randomUUID();
+        Workspace workspace = new Workspace();
+        workspace.setId(workspaceId);
+        workspace.setOrganization(new Organization());
+
+        UUID organizationId = UUID.randomUUID();
+        Organization organization = new Organization();
+        organization.setId(organizationId);
+
+        Job job = new Job();
+        job.setId(48);
+        job.setWorkspace(workspace);
+        job.setOrganization(organization);
+        job.setStatus(JobStatus.waitingApproval);
+
+        JobManageHook hook = new JobManageHook(scheduleJobService, new WorkspaceJobStatusService(jobRepository, workspaceRepository), jobStatusPublisher, addressRepository);
+        hook.execute(LifeCycleHookBinding.Operation.UPDATE, LifeCycleHookBinding.TransactionPhase.POSTCOMMIT, job, null, Optional.empty());
+
+        verify(scheduleJobService).deleteJobContextTrigger(48);
+        verify(scheduleJobService, never()).deleteJobContext(any(Integer.class));
+        verify(scheduleJobService, never()).createJobContextNow(any());
+        verify(jobStatusPublisher).publish(new JobStatusEvent(48, workspaceId.toString(), "waitingApproval"), organizationId.toString());
+    }
+
+    @Test
+    void updateToApprovedWakesJobImmediately() throws Exception {
+        UUID workspaceId = UUID.randomUUID();
+        Workspace workspace = new Workspace();
+        workspace.setId(workspaceId);
+        workspace.setOrganization(new Organization());
+
+        UUID organizationId = UUID.randomUUID();
+        Organization organization = new Organization();
+        organization.setId(organizationId);
+
+        Job job = new Job();
+        job.setId(49);
+        job.setWorkspace(workspace);
+        job.setOrganization(organization);
+        job.setStatus(JobStatus.approved);
+
+        JobManageHook hook = new JobManageHook(scheduleJobService, new WorkspaceJobStatusService(jobRepository, workspaceRepository), jobStatusPublisher, addressRepository);
+        hook.execute(LifeCycleHookBinding.Operation.UPDATE, LifeCycleHookBinding.TransactionPhase.POSTCOMMIT, job, null, Optional.empty());
+
+        verify(scheduleJobService).createJobContextNow(job);
+        verify(scheduleJobService, never()).deleteJobContextTrigger(any(Integer.class));
+        verify(jobStatusPublisher).publish(new JobStatusEvent(49, workspaceId.toString(), "approved"), organizationId.toString());
+    }
 }

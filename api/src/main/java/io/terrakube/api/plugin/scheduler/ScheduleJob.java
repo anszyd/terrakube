@@ -20,6 +20,7 @@ import io.terrakube.api.plugin.scheduler.job.tcl.executor.ExecutorUnavailableExc
 import io.terrakube.api.plugin.scheduler.job.tcl.model.Flow;
 import io.terrakube.api.plugin.scheduler.job.tcl.model.FlowType;
 import io.terrakube.api.plugin.scheduler.job.tcl.model.ScheduleTemplate;
+import io.terrakube.api.plugin.scheduler.reconciliation.DerivedOutcome;
 import io.terrakube.api.plugin.scheduler.reconciliation.JobReconciliationService;
 import io.terrakube.api.plugin.scheduler.reconciliation.ReconciliationProperties;
 import io.terrakube.api.plugin.scheduler.reconciliation.ReconciliationResult;
@@ -328,6 +329,11 @@ public class ScheduleJob implements org.quartz.Job {
         // isOwnPrApplyLock() exempting that same job, this guard would block it from ever progressing,
         // so the workspace would stay locked forever since only postPrCommentIfNeeded() unlocks it.
         if (job.getWorkspace().isLocked() && !isOwnPrApplyLock(job)) {
+            if (job.getStatus() == JobStatus.waitingApproval) {
+                log.debug("Job {} is waiting for approval on locked workspace {}; descheduling recurring trigger",
+                        jobId, job.getWorkspace().getName());
+                return true;
+            }
             // debug, not warn: this repeats every 30s per job for as long as the lock is held and the job
             // no longer holds up the FIFO queue; terrakube.scheduler.executor.queue.locked.skipped counts it.
             log.debug("Job {}, Workspace {} is locked. It must be unlocked before Terrakube can execute it.", jobId,
@@ -378,6 +384,13 @@ public class ScheduleJob implements org.quartz.Job {
                     break;
                 case running:
                     log.info("Job {} running", job.getId());
+                    break;
+                case waitingApproval:
+                    // A job waiting for human approval is woken by JobManageHook/RemoteTfeService on
+                    // approval or rejection, or closed by InactiveJobs if a timeout is configured.
+                    // Deschedule any stray recurring trigger so it does not poll every 30s indefinitely.
+                    log.debug("Job {} is waiting for approval; descheduling recurring trigger", job.getId());
+                    deschedule = true;
                     break;
                 case completed:
                     deschedule = true;
@@ -641,6 +654,9 @@ public class ScheduleJob implements org.quartz.Job {
             case ALREADY_TERMINAL:
                 return true;
             default:
+                if (result.derivedOutcome() == DerivedOutcome.RETAIN_WAITING_APPROVAL) {
+                    return true;
+                }
                 // HELD_ANOMALY / SKIPPED_HAS_WORK / RACE: keep the existing 30s trigger so the
                 // state is retried; the guarded admission query keeps this job from blocking
                 // others in the meantime.
@@ -895,15 +911,23 @@ public class ScheduleJob implements org.quartz.Job {
     // Takes the raw job id, not the entity: the orphaned-trigger path (see execute) calls this
     // precisely when the Job row no longer exists, so a Job parameter would itself throw.
     private void removeJobContext(int jobId, JobExecutionContext jobExecutionContext) {
-        try {
-            Boolean triggerByStatusChange = jobExecutionContext.getJobDetail().getJobDataMap().getBooleanFromString("isTriggerFromStatusChange");
-            if (!triggerByStatusChange.booleanValue()) {
-                log.info("Deleting Schedule Job Context {}, InstanceId {}", PREFIX_JOB_CONTEXT + jobId, jobExecutionContext.getFireInstanceId());
-                jobExecutionContext.getScheduler().deleteJob(new JobKey(PREFIX_JOB_CONTEXT + jobId));
-            } else {
-                String jobIdentity = jobExecutionContext.getJobDetail().getJobDataMap().getString("identity");
-                jobExecutionContext.getScheduler().deleteJob(new JobKey(jobIdentity));
+        Boolean triggerByStatusChange = jobExecutionContext.getJobDetail().getJobDataMap().getBooleanFromString("isTriggerFromStatusChange");
+        if (Boolean.TRUE.equals(triggerByStatusChange)) {
+            String jobIdentity = jobExecutionContext.getJobDetail().getJobDataMap().getString("identity");
+            if (jobIdentity != null) {
+                try {
+                    jobExecutionContext.getScheduler().deleteJob(new JobKey(jobIdentity));
+                } catch (SchedulerException e) {
+                    log.error(e.getMessage());
+                }
             }
+        }
+        // Always remove the recurring 30s context too: a one-shot status-change trigger that
+        // moves a job into waitingApproval, queue, or a terminal state must not leave an
+        // existing recurring TerrakubeV2_Job_<id> trigger polling behind it.
+        try {
+            log.info("Deleting Schedule Job Context {}, InstanceId {}", PREFIX_JOB_CONTEXT + jobId, jobExecutionContext.getFireInstanceId());
+            jobExecutionContext.getScheduler().deleteJob(new JobKey(PREFIX_JOB_CONTEXT + jobId));
         } catch (SchedulerException e) {
             log.error(e.getMessage());
         }
