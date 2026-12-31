@@ -1,0 +1,21 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<databaseChangeLog
+        xmlns="http://www.liquibase.org/xml/ns/dbchangelog"
+        xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+        xsi:schemaLocation="http://www.liquibase.org/xml/ns/dbchangelog
+            http://www.liquibase.org/xml/ns/dbchangelog/dbchangelog-4.3.xsd">
+
+    <!-- Composite index supporting organization-scoped job queries and pagination
+         (GET /api/v1/organization/{id}/job, GraphQL organization.job, ORDER BY id DESC/ASC).
+         Mirrors idx_job_workspace_id_id in changelog-2.33.0-job-status-index.xml. -->
+    <changeSet id="2-35-0-idx-job-organization-id-id" author="terrakube">
+        <preConditions onFail="MARK_RAN" onError="HALT">
+            <not><indexExists indexName="idx_job_organization_id_id" tableName="job"/></not>
+        </preConditions>
+        <createIndex tableName="job" indexName="idx_job_organization_id_id">
+            <column name="organization_id"/>
+            <column name="id"/>
+        </createIndex>
+    </changeSet>
+
+</databaseChangeLog>
