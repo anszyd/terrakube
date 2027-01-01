@@ -2,6 +2,7 @@ package io.terrakube.api;
 
 import io.terrakube.api.plugin.announcement.PublicAnnouncementCacheService;
 import io.terrakube.api.plugin.scheduler.drift.DriftCheckService;
+import io.terrakube.api.plugin.scheduler.job.tcl.TclService;
 import io.terrakube.api.plugin.scheduler.module.ModuleRefreshPoller;
 import io.terrakube.api.plugin.token.login.CliAuthSessionCleanupTask;
 import io.terrakube.api.plugin.vcs.provider.azdevops.AzDevOpsPollingService;
@@ -69,6 +70,8 @@ class LazyAssociationQueryTests extends ServerApplicationTests {
 
     @Autowired
     private DriftCheckService driftCheckService;
+    @Autowired
+    private TclService tclService;
 
     @TestConfiguration(proxyBeanMethods = false)
     static class InspectorConfiguration {
@@ -403,66 +406,25 @@ class LazyAssociationQueryTests extends ServerApplicationTests {
     void graphQlIdOnlyQueryOnLazyAssociationsNeverReturnsLiteralNull() {
         Fixture f = seedFullGraph();
         String token = generatePAT("TERRAKUBE_ADMIN");
-
         String query = """
-                {
-                  organization(ids: ["%s"]) {
-                    edges {
-                      node {
-                        id
-                        defaultAgent { edges { node { id } } }
-                        workspace(ids: ["%s"]) {
-                          edges {
-                            node {
-                              id
-                              project { edges { node { id } } }
-                              vcs { edges { node { id } } }
-                              ssh { edges { node { id } } }
-                              agent { edges { node { id } } }
-                              job(ids: ["%d"]) {
-                                edges {
-                                  node {
-                                    id
-                                    step {
-                                      edges {
-                                        node {
-                                          id
-                                          job { edges { node { id } } }
-                                        }
-                                      }
-                                    }
-                                  }
-                                }
-                              }
-                            }
-                          }
-                        }
-                      }
-                    }
-                  }
-                }
+                { organization(ids: ["%s"]) { edges { node {
+                  id defaultAgent { edges { node { id } } }
+                  workspace(ids: ["%s"]) { edges { node {
+                    id project { edges { node { id } } } vcs { edges { node { id } } }
+                    ssh { edges { node { id } } } agent { edges { node { id } } }
+                    job(ids: ["%d"]) { edges { node { id step { edges { node { id job { edges { node { id } } } } } } } } }
+                  } } }
+                } } } }
                 """.formatted(ORGANIZATION_ID, f.workspace().getId(), f.job().getId());
-
-        given()
-                .headers("Authorization", "Bearer " + token, "Content-Type", "application/json")
-                .body(Map.of("query", query))
-                .when()
-                .post("/graphql/api/v1")
-                .then()
-                .log().ifValidationFails()
+        given().headers("Authorization", "Bearer " + token, "Content-Type", "application/json")
+                .body(Map.of("query", query)).when().post("/graphql/api/v1").then().log().ifValidationFails()
                 .statusCode(HttpStatus.OK.value())
-                .body("data.organization.edges[0].node.defaultAgent.edges[0].node.id",
-                        equalTo(f.orgAgent().getId().toString()))
-                .body("data.organization.edges[0].node.workspace.edges[0].node.project.edges[0].node.id",
-                        equalTo(f.project().getId().toString()))
-                .body("data.organization.edges[0].node.workspace.edges[0].node.vcs.edges[0].node.id",
-                        equalTo(f.vcs().getId().toString()))
-                .body("data.organization.edges[0].node.workspace.edges[0].node.ssh.edges[0].node.id",
-                        equalTo(f.ssh().getId().toString()))
-                .body("data.organization.edges[0].node.workspace.edges[0].node.agent.edges[0].node.id",
-                        equalTo(f.wsAgent().getId().toString()))
-                .body("data.organization.edges[0].node.workspace.edges[0].node.job.edges[0].node.step.edges[0].node.job.edges[0].node.id",
-                        equalTo(String.valueOf(f.job().getId())));
+                .body("data.organization.edges[0].node.defaultAgent.edges[0].node.id", equalTo(f.orgAgent().getId().toString()))
+                .body("data.organization.edges[0].node.workspace.edges[0].node.project.edges[0].node.id", equalTo(f.project().getId().toString()))
+                .body("data.organization.edges[0].node.workspace.edges[0].node.vcs.edges[0].node.id", equalTo(f.vcs().getId().toString()))
+                .body("data.organization.edges[0].node.workspace.edges[0].node.ssh.edges[0].node.id", equalTo(f.ssh().getId().toString()))
+                .body("data.organization.edges[0].node.workspace.edges[0].node.agent.edges[0].node.id", equalTo(f.wsAgent().getId().toString()))
+                .body("data.organization.edges[0].node.workspace.edges[0].node.job.edges[0].node.step.edges[0].node.job.edges[0].node.id", equalTo(String.valueOf(f.job().getId())));
     }
 
     @Test
@@ -485,6 +447,19 @@ class LazyAssociationQueryTests extends ServerApplicationTests {
         assertThat(loaded.getWorkspace().getVcs().getVcsType()).isEqualTo(VcsType.GITHUB);
         assertThat(loaded.getWorkspace().getSsh().getSshType()).isEqualTo(SshType.rsa);
         assertThat(loaded.getWorkspace().getAgent().getUrl()).isEqualTo(f.wsAgent().getUrl());
+        Job pending = new Job();
+        pending.setOrganization(f.org());
+        pending.setWorkspace(f.workspace());
+        pending.setStatus(JobStatus.pending);
+        pending.setTcl(java.util.Base64.getEncoder().encodeToString("flow:\n  - type: \"terraformPlan\"\n    step: 100\n".getBytes(java.nio.charset.StandardCharsets.UTF_8)));
+        pending = jobRepository.save(pending);
+        seededJobs.add(pending);
+        Job configured = tclService.initJobConfiguration(pending);
+        seededSteps.addAll(stepRepository.findByJobId(pending.getId()));
+        assertThat(Hibernate.isInitialized(configured.getWorkspace().getAgent())).isTrue();
+        assertThat(configured.getWorkspace().getAgent().getDispatchMode()).isNotNull();
+        assertThat(Hibernate.isInitialized(configured.getWorkspace().getProject())).isTrue();
+        assertThat(Hibernate.isInitialized(configured.getWorkspace().getVcs())).isTrue();
     }
 
     @Test

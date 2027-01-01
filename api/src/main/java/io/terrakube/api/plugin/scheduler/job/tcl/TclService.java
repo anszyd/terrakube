@@ -74,7 +74,7 @@ public class TclService {
                     job.setStatus(JobStatus.failed);
                     Job saved = jobRepository.save(job);
                     outcomes.afterWrite(job, before);
-                    return saved;
+                    return initializeExecutionContext(saved);
                 }
                 job.setTcl(tcl);
                 jobRepository.save(job);
@@ -104,9 +104,30 @@ public class TclService {
                 newStep = stepRepository.save(newStep);
                 log.info("Parent {} Step created {}", newStep.getJob().getId(), newStep.getId());
             });
-            return jobRepository.getReferenceById(job.getId());
+            return initializeExecutionContext(job);
         } else
             return job;
+    }
+
+    private Job initializeExecutionContext(Job target) {
+        Job resolved = jobRepository.findByIdWithExecutionContext(target.getId()).orElse(target);
+        if (resolved.getOrganization() != null) {
+            org.hibernate.Hibernate.initialize(resolved.getOrganization().getDefaultAgent());
+        }
+        if (resolved.getWorkspace() != null) {
+            var ws = resolved.getWorkspace();
+            if (ws.getOrganization() != null) {
+                org.hibernate.Hibernate.initialize(ws.getOrganization().getDefaultAgent());
+            }
+            if (ws.getProject() != null) {
+                org.hibernate.Hibernate.initialize(ws.getProject());
+                org.hibernate.Hibernate.initialize(ws.getProject().getDefaultAgent());
+            }
+            org.hibernate.Hibernate.initialize(ws.getVcs());
+            org.hibernate.Hibernate.initialize(ws.getSsh());
+            org.hibernate.Hibernate.initialize(ws.getAgent());
+        }
+        return resolved;
     }
 
     public static FlowConfig parseFlowConfig(String tcl) {
