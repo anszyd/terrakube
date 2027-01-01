@@ -25,6 +25,7 @@ import com.yahoo.elide.annotation.DeletePermission;
 import com.yahoo.elide.annotation.Exclude;
 import com.yahoo.elide.annotation.Include;
 import com.yahoo.elide.annotation.LifeCycleHookBinding;
+import com.yahoo.elide.annotation.Paginate;
 import com.yahoo.elide.annotation.ReadPermission;
 import com.yahoo.elide.annotation.UpdatePermission;
 
@@ -54,7 +55,11 @@ import lombok.Setter;
 @LifeCycleHookBinding(operation = LifeCycleHookBinding.Operation.CREATE, phase = LifeCycleHookBinding.TransactionPhase.PREFLUSH, hook = JobCreationLockHook.class)
 @LifeCycleHookBinding(operation = LifeCycleHookBinding.Operation.CREATE, phase = LifeCycleHookBinding.TransactionPhase.POSTCOMMIT, hook = JobManageHook.class)
 @LifeCycleHookBinding(operation = LifeCycleHookBinding.Operation.UPDATE, phase = LifeCycleHookBinding.TransactionPhase.POSTCOMMIT, hook = JobManageHook.class)
-@ReadPermission(expression = "team view job OR team project limited view job OR team limited view job OR executor read job OR user is an executor service OR user is a registry service")
+// The executor daemon reads its bound job inside "job read filter" (JobReadFilter) so pagination stays enabled.
+@ReadPermission(expression = "user is a superuser OR job read filter OR user is a registry service")
+// Elide silently truncates un-paged collections to 500 rows unless @Paginate raises the ceiling;
+// explicit page[size] lets the UI fetch only the displayed slice (e.g. 10 runs at a time).
+@Paginate(defaultPageSize = 10000, maxPageSize = 10000)
 // Creating a job needs plan rights. "manage job" also matches approve-only access, which must not queue new runs.
 @CreatePermission(expression = "team plan job OR team limited plan job OR team project limited plan job")
 @UpdatePermission(expression = Job.UPDATE)
@@ -186,7 +191,7 @@ public class Job extends GenericAuditFields {
         statusWhenLoaded = status;
     }
 
-    @ReadPermission(expression = "team view job OR team project limited view job OR team limited view job OR executor read job OR user is an executor service")
+    @ReadPermission(expression = "user is a superuser OR job read filter")
     @Column(name = "output")
     private String output;
 
@@ -206,7 +211,7 @@ public class Job extends GenericAuditFields {
     // by the executor daemon only, like the plan artifacts below: a user or the runner token (which the code of
     // a plan holds) could otherwise point the apply at another plan than the one that was reviewed, or at a host
     // of their own.
-    @ReadPermission(expression = "team view job OR team project limited view job OR team limited view job OR executor read job OR user is an executor service")
+    @ReadPermission(expression = "user is a superuser OR job read filter")
     @CreatePermission(expression = "user is a super service")
     @UpdatePermission(expression = "user is a super service OR executor service manage job")
     @Column(name = "terraform_plan")
