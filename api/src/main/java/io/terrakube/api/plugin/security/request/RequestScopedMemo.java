@@ -56,10 +56,12 @@ public final class RequestScopedMemo {
     }
 
     /**
-     * Memoizes directly on {@code request} attributes so callers running before Spring MVC's
-     * {@code RequestContextFilter} (such as the Spring Security authentication filter chain) share
-     * the exact same request-scoped slot with downstream {@link #memoize(String, List, Supplier)}
-     * callers once {@link RequestContextHolder} wraps the same {@link HttpServletRequest}.
+     * Memoizes directly on {@code request} attributes for callers running in a servlet filter chain
+     * when {@link RequestContextHolder} may not yet be bound (for example, Spring Security running
+     * on a {@code FORWARD} dispatch from {@code CanonicalPathForwardFilter}, where
+     * {@code OrderedRequestContextFilter} does not run before Spring Security). Because
+     * {@code ServletRequestAttributes} backs onto the same {@link HttpServletRequest} attribute
+     * map, downstream {@link #memoize(String, List, Supplier)} callers share the exact same slot.
      */
     public static <T> T memoize(HttpServletRequest request, String namespace, List<?> key, Supplier<T> loader) {
         if (request == null) {

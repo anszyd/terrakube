@@ -629,7 +629,7 @@ class DexAuthenticationManagerResolverTest {
 
             assertThat(resolver.resolve(request)).isNotNull();
 
-            // Simulate RequestContextFilter binding the same HttpServletRequest for downstream Elide checks.
+            // Simulate RequestContextHolder binding the same HttpServletRequest for downstream Elide checks.
             RequestContextHolder.setRequestAttributes(new ServletRequestAttributes(request));
             try {
                 List<Federated> authorized = lookupService.findAllAuthorized(java.util.Map.of(

@@ -240,7 +240,7 @@ class FederatedLookupServiceTests {
         assertEquals(List.of(provider),
                 service.findAllByIssuerUrlAndAudience(ISSUER, AUDIENCE, new HttpServletRequestWrapper(request)));
 
-        // Reused once RequestContextFilter binds the underlying container HttpServletRequest.
+        // Reused once RequestContextHolder is bound to the underlying container HttpServletRequest.
         RequestContextHolder.setRequestAttributes(new ServletRequestAttributes(request));
         assertEquals(List.of(provider), service.findAllByIssuerUrlAndAudience(ISSUER, AUDIENCE));
 

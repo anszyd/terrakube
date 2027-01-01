@@ -44,9 +44,11 @@ public class FederatedLookupService {
     }
 
     /**
-     * Request-bound variant for callers running in the Spring Security filter chain before
-     * {@code RequestContextFilter} binds {@code RequestContextHolder}. Storing the entry on the
-     * {@link HttpServletRequest} shares the exact same slot with downstream authorization checks.
+     * Request-bound variant for callers running in the Spring Security filter chain when
+     * {@code RequestContextHolder} may not yet be bound (for example, {@code FORWARD} dispatches
+     * from {@code CanonicalPathForwardFilter} where {@code OrderedRequestContextFilter} does not
+     * run before Spring Security). Storing the entry on {@link HttpServletRequest} shares the exact
+     * same slot with downstream authorization checks.
      */
     public List<Federated> findAllByIssuerUrlAndAudience(
             String issuerUrl, String audience, HttpServletRequest request) {
