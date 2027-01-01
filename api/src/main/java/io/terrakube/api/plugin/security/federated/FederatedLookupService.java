@@ -4,6 +4,7 @@ import io.terrakube.api.plugin.security.request.RequestScopedMemo;
 import io.terrakube.api.repository.FederatedRepository;
 import io.terrakube.api.rs.federated.Federated;
 import io.terrakube.api.rs.federated.claim.FederatedClaimMatcher;
+import jakarta.servlet.http.HttpServletRequest;
 import lombok.AllArgsConstructor;
 import org.springframework.stereotype.Service;
 
@@ -39,7 +40,23 @@ public class FederatedLookupService {
      * let one user's result stand in for another's.
      */
     public List<Federated> findAllByIssuerUrlAndAudience(String issuerUrl, String audience) {
-        return RequestScopedMemo.memoize(CACHE_ATTRIBUTE, Arrays.asList(issuerUrl, audience),
+        return findAllByIssuerUrlAndAudience(issuerUrl, audience, null);
+    }
+
+    /**
+     * Request-bound variant for callers running in the Spring Security filter chain when
+     * {@code RequestContextHolder} may not yet be bound (for example, {@code FORWARD} dispatches
+     * from {@code CanonicalPathForwardFilter} where {@code OrderedRequestContextFilter} does not
+     * run before Spring Security). Storing the entry on {@link HttpServletRequest} shares the exact
+     * same slot with downstream authorization checks.
+     */
+    public List<Federated> findAllByIssuerUrlAndAudience(
+            String issuerUrl, String audience, HttpServletRequest request) {
+        if (issuerUrl == null || issuerUrl.isEmpty() || FederatedTokenClaims.isBuiltInIssuer(issuerUrl)
+                || audience == null || audience.isEmpty()) {
+            return List.of();
+        }
+        return RequestScopedMemo.memoize(request, CACHE_ATTRIBUTE, Arrays.asList(issuerUrl, audience),
                 () -> federatedRepository.findAllByIssuerUrlAndAudience(issuerUrl, audience));
     }
 
@@ -52,7 +69,7 @@ public class FederatedLookupService {
      */
     public List<Federated> findAllAuthorized(Map<String, Object> tokenAttributes) {
         String issuer = FederatedTokenClaims.issuer(tokenAttributes);
-        if (issuer.isEmpty()) {
+        if (issuer.isEmpty() || FederatedTokenClaims.isBuiltInIssuer(issuer)) {
             return List.of();
         }
         return FederatedTokenClaims.audiences(tokenAttributes).stream()

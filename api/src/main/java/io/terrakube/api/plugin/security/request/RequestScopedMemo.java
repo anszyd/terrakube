@@ -1,5 +1,6 @@
 package io.terrakube.api.plugin.security.request;
 
+import jakarta.servlet.http.HttpServletRequest;
 import org.springframework.web.context.request.RequestAttributes;
 import org.springframework.web.context.request.RequestContextHolder;
 
@@ -29,8 +30,7 @@ public final class RequestScopedMemo {
 
     /**
      * Returns the memoized value for {@code key}, loading it on first use. Falls through to the
-     * loader when no request is bound, which covers the security filter chain, scheduled jobs and
-     * subscriptions.
+     * loader when no request is bound, which covers scheduled jobs and subscriptions.
      *
      * <p>The key must contain every input the value depends on. Anything the loader reads but the
      * key omits would let one caller's result stand in for another's, which for a lookup behind an
@@ -42,9 +42,9 @@ public final class RequestScopedMemo {
             return loader.get();
         }
 
-        String slot = namespace + '#' + key;
-        Entry entry = (Entry) attributes.getAttribute(slot, RequestAttributes.SCOPE_REQUEST);
-        if (entry != null && entry.answers(namespace, key)) {
+        String slot = slotName(namespace, key);
+        Entry entry = matchingEntry(attributes.getAttribute(slot, RequestAttributes.SCOPE_REQUEST), namespace, key);
+        if (entry != null) {
             @SuppressWarnings("unchecked")
             T cached = (T) entry.value();
             return cached;
@@ -53,6 +53,43 @@ public final class RequestScopedMemo {
         T value = loader.get();
         attributes.setAttribute(slot, new Entry(namespace, key, value), RequestAttributes.SCOPE_REQUEST);
         return value;
+    }
+
+    /**
+     * Memoizes directly on {@code request} attributes for callers running in a servlet filter chain
+     * when {@link RequestContextHolder} may not yet be bound (for example, Spring Security running
+     * on a {@code FORWARD} dispatch from {@code CanonicalPathForwardFilter}, where
+     * {@code OrderedRequestContextFilter} does not run before Spring Security). Because
+     * {@code ServletRequestAttributes} backs onto the same {@link HttpServletRequest} attribute
+     * map, downstream {@link #memoize(String, List, Supplier)} callers share the exact same slot.
+     */
+    public static <T> T memoize(HttpServletRequest request, String namespace, List<?> key, Supplier<T> loader) {
+        if (request == null) {
+            return memoize(namespace, key, loader);
+        }
+
+        String slot = slotName(namespace, key);
+        Entry entry = matchingEntry(request.getAttribute(slot), namespace, key);
+        if (entry != null) {
+            @SuppressWarnings("unchecked")
+            T cached = (T) entry.value();
+            return cached;
+        }
+
+        T value = loader.get();
+        request.setAttribute(slot, new Entry(namespace, key, value));
+        return value;
+    }
+
+    private static String slotName(String namespace, List<?> key) {
+        return namespace + '#' + key;
+    }
+
+    private static Entry matchingEntry(Object candidate, String namespace, List<?> key) {
+        if (candidate instanceof Entry entry && entry.answers(namespace, key)) {
+            return entry;
+        }
+        return null;
     }
 
     /**

@@ -12,7 +12,18 @@ import java.util.Map;
  */
 public final class FederatedTokenClaims {
 
+    public static final String TERRAKUBE_PAT_ISSUER = "Terrakube";
+    public static final String TERRAKUBE_INTERNAL_ISSUER = "TerrakubeInternal";
+
     private FederatedTokenClaims() {}
+
+    /**
+     * Returns true when {@code issuer} is one of Terrakube's own HMAC-signed issuers rather than
+     * an external OIDC provider that can be registered in the {@code federated} table.
+     */
+    public static boolean isBuiltInIssuer(String issuer) {
+        return TERRAKUBE_PAT_ISSUER.equals(issuer) || TERRAKUBE_INTERNAL_ISSUER.equals(issuer);
+    }
 
     public static String issuer(Map<String, Object> tokenAttributes) {
         Object issuer = tokenAttributes.get("iss");

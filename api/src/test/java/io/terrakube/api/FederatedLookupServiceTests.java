@@ -6,6 +6,7 @@ import io.terrakube.api.plugin.security.groups.dex.DexGroupServiceImpl;
 import io.terrakube.api.repository.FederatedRepository;
 import io.terrakube.api.rs.federated.Federated;
 import io.terrakube.api.rs.federated.claim.FederatedClaim;
+import jakarta.servlet.http.HttpServletRequestWrapper;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.mock.web.MockHttpServletRequest;
@@ -25,6 +26,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
 /**
@@ -206,6 +208,56 @@ class FederatedLookupServiceTests {
         assertEquals(2, authorized.size());
         assertTrue(authorized.stream().anyMatch(c -> "team-a".equals(c.getName())));
         assertTrue(authorized.stream().anyMatch(c -> "team-b".equals(c.getName())));
+    }
+
+    @Test
+    void builtInIssuersSkipRepositoryLookup() {
+        FederatedRepository repository = mock(FederatedRepository.class);
+        FederatedLookupService service = new FederatedLookupService(repository);
+        MockHttpServletRequest request = new MockHttpServletRequest();
+
+        assertEquals(List.of(), service.findAllByIssuerUrlAndAudience("Terrakube", "Terrakube"));
+        assertEquals(List.of(), service.findAllByIssuerUrlAndAudience("Terrakube", "Terrakube", request));
+        assertEquals(List.of(), service.findAllByIssuerUrlAndAudience("TerrakubeInternal", "TerrakubeInternal"));
+        assertEquals(List.of(), service.findAllByIssuerUrlAndAudience("TerrakubeInternal", "TerrakubeInternal", request));
+        assertEquals(List.of(), service.findAllByIssuerUrlAndAudience(ISSUER, ""));
+        assertEquals(List.of(), service.findAllByIssuerUrlAndAudience(ISSUER, null));
+        assertEquals(List.of(), service.findAllAuthorized(Map.of("iss", "Terrakube", "aud", "Terrakube")));
+        assertEquals(List.of(), service.findAllAuthorized(Map.of("iss", "TerrakubeInternal", "aud", "TerrakubeInternal")));
+
+        verifyNoInteractions(repository);
+    }
+
+    @Test
+    void requestAttributeMemoSharesEntryWithRequestContextHolder() {
+        FederatedRepository repository = mock(FederatedRepository.class);
+        Federated provider = federated(GROUP, Map.of("repository", "acme/infra"));
+        when(repository.findAllByIssuerUrlAndAudience(ISSUER, AUDIENCE)).thenReturn(List.of(provider));
+        FederatedLookupService service = new FederatedLookupService(repository);
+        MockHttpServletRequest request = new MockHttpServletRequest();
+
+        // Populated during security filter chain (via a wrapped HttpServletRequest) before RequestContextHolder is bound.
+        assertEquals(List.of(provider),
+                service.findAllByIssuerUrlAndAudience(ISSUER, AUDIENCE, new HttpServletRequestWrapper(request)));
+
+        // Reused once RequestContextHolder is bound to the underlying container HttpServletRequest.
+        RequestContextHolder.setRequestAttributes(new ServletRequestAttributes(request));
+        assertEquals(List.of(provider), service.findAllByIssuerUrlAndAudience(ISSUER, AUDIENCE));
+
+        verify(repository, times(1)).findAllByIssuerUrlAndAudience(ISSUER, AUDIENCE);
+    }
+
+    @Test
+    void requestAttributeMemoPreventsSlotCollision() {
+        FederatedRepository repository = mock(FederatedRepository.class);
+        when(repository.findAllByIssuerUrlAndAudience("a", "b#c"))
+                .thenReturn(List.of(federated(GROUP, Map.of("repository", "acme/infra"))));
+        when(repository.findAllByIssuerUrlAndAudience("a#b", "c")).thenReturn(List.of());
+        FederatedLookupService service = new FederatedLookupService(repository);
+        MockHttpServletRequest request = new MockHttpServletRequest();
+
+        assertFalse(service.findAllByIssuerUrlAndAudience("a", "b#c", request).isEmpty());
+        assertTrue(service.findAllByIssuerUrlAndAudience("a#b", "c", request).isEmpty());
     }
 
     private void bindRequest() {
