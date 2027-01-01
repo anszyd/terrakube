@@ -1,6 +1,7 @@
 package io.terrakube.api;
 
 import io.terrakube.api.plugin.announcement.PublicAnnouncementCacheService;
+import io.terrakube.api.plugin.scheduler.drift.DriftCheckService;
 import io.terrakube.api.plugin.scheduler.module.ModuleRefreshPoller;
 import io.terrakube.api.plugin.token.login.CliAuthSessionCleanupTask;
 import io.terrakube.api.plugin.vcs.provider.azdevops.AzDevOpsPollingService;
@@ -9,6 +10,7 @@ import io.terrakube.api.rs.Organization;
 import io.terrakube.api.rs.agent.Agent;
 import io.terrakube.api.rs.job.Job;
 import io.terrakube.api.rs.job.JobStatus;
+import io.terrakube.api.rs.job.JobVia;
 import io.terrakube.api.rs.job.step.Step;
 import io.terrakube.api.rs.project.Project;
 import io.terrakube.api.rs.ssh.Ssh;
@@ -64,6 +66,9 @@ class LazyAssociationQueryTests extends ServerApplicationTests {
 
     @Autowired
     private SshRepository sshRepository;
+
+    @Autowired
+    private DriftCheckService driftCheckService;
 
     @TestConfiguration(proxyBeanMethods = false)
     static class InspectorConfiguration {
@@ -503,5 +508,32 @@ class LazyAssociationQueryTests extends ServerApplicationTests {
         // Keep step/job rows out of @AfterEach entity deletion since workspace is soft-deleted.
         seededSteps.remove(f.step());
         seededJobs.remove(f.job());
+    }
+
+    @Test
+    void driftAutoRemediateAfterCommitInitializesLazyProjectForInheritedExecutionMode() {
+        Fixture f = seedFullGraph();
+        f.project().setDefaultExecutionMode("remote");
+        projectRepository.save(f.project());
+        f.workspace().setInheritExecutionMode(true);
+        f.workspace().setDriftDetectionEnabled(true);
+        f.workspace().setDriftAutoRemediate(true);
+        workspaceRepository.save(f.workspace());
+
+        f.job().setVia(JobVia.WORKSPACE_DRIFT.getValue());
+        f.job().setTcl(java.util.Base64.getEncoder().encodeToString(
+                "flow:\n  - type: \"terraformPlan\"\n    step: 100\n".getBytes(java.nio.charset.StandardCharsets.UTF_8)));
+        f.job().setPlanAdd(1);
+        f.job().setPlanChange(0);
+        f.job().setPlanDestroy(0);
+        jobRepository.save(f.job());
+
+        driftCheckService.record(f.job().getId());
+
+        List<Job> remediations = jobRepository.findAllByWorkspaceAndStatusInOrderByIdDesc(
+                f.workspace(), List.of(JobStatus.pending));
+        seededJobs.addAll(remediations);
+        assertThat(remediations).hasSize(1);
+        assertThat(remediations.getFirst().getVia()).isEqualTo(JobVia.WORKSPACE_DRIFT_REMEDIATE.getValue());
     }
 }

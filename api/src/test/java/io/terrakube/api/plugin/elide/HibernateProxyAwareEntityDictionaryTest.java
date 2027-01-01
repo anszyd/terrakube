@@ -136,4 +136,17 @@ class HibernateProxyAwareEntityDictionaryTest {
         assertThat(dictionary.getId(project)).isEqualTo(id.toString());
         assertThat(dictionary.getValue(project, "name", null)).isEqualTo("direct");
     }
+
+    @Test
+    void getIdAndGetValueHandlePrimitiveIntJobProxyWithoutInitializing() {
+        LazyInitializer initializer = mock(LazyInitializer.class);
+        when(initializer.getIdentifier()).thenReturn(42);
+        doReturn(Job.class).when(initializer).getPersistentClass();
+        HibernateProxy proxy = mock(HibernateProxy.class);
+        when(proxy.getHibernateLazyInitializer()).thenReturn(initializer);
+
+        assertThat(dictionary.getId(proxy)).isEqualTo("42");
+        assertThat(dictionary.getValue(proxy, "id", null)).isEqualTo(42);
+        verify(initializer, never()).getImplementation();
+    }
 }

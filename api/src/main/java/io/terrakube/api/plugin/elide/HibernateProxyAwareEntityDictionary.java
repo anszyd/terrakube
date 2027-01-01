@@ -30,7 +30,7 @@ import java.util.function.Function;
  * {@code getValue(proxy, field, scope)} to read empty attribute values.
  *
  * <p>This dictionary extracts identifiers directly from {@link LazyInitializer#getIdentifier()}
- * without initializing the proxy, and unproxies the target via {@link Hibernate#unproxy(Object)}
+ * without initializing the proxy, and unproxies the target via {@link LazyInitializer#getImplementation()}
  * only when a non-ID field is actually read or written.
  */
 public class HibernateProxyAwareEntityDictionary extends EntityDictionary {
@@ -57,12 +57,16 @@ public class HibernateProxyAwareEntityDictionary extends EntityDictionary {
         if (identifier == null) {
             return super.getId(initializer.getImplementation());
         }
-        boolean isEntityId = hasEntityIdField(ClassType.of(initializer.getPersistentClass()));
+        Type<?> entityType = ClassType.of(initializer.getPersistentClass());
+        boolean isEntityId = hasEntityIdField(entityType);
         IdObfuscator obfuscator = getIdObfuscator();
         if (!isEntityId && obfuscator != null) {
             return obfuscator.obfuscate(identifier);
         }
-        Serde serde = getSerdeLookup().apply(identifier.getClass());
+        Type<?> idType = getIdType(entityType);
+        Class<?> lookupClass = idType != null && idType.getUnderlyingClass().isPresent()
+                ? idType.getUnderlyingClass().get() : identifier.getClass();
+        Serde serde = getSerdeLookup().apply(lookupClass);
         if (serde != null) {
             return String.valueOf(serde.serialize(identifier));
         }
