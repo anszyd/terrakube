@@ -15,7 +15,12 @@ import java.util.List;
 import java.util.UUID;
 
 @Include(rootLevel = false)
-@ReadPermission(expression = "team read history OR executor read history OR user is an executor service")
+// The executor daemon reads its workspace's state versions inside "history read filter" (HistoryReadFilter)
+// so server-side pagination stays enabled on History.
+@ReadPermission(expression = "user is a superuser OR history read filter")
+// Elide silently truncates un-paged collections to 500 rows unless @Paginate raises the ceiling;
+// explicit page[size] lets the UI fetch only the latest state entry (Overview) or one page (States).
+@Paginate(defaultPageSize = 10000, maxPageSize = 10000)
 // History.output is a state URL the UI fetches with the user's token, so only the executor service and super
 // services may write it; per-job runner tokens may not. The executor daemon reads the state versions of the
 // workspace of its job, records one under the name of that job ("executor service create history") and never
