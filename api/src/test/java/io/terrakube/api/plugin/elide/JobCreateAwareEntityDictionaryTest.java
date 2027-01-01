@@ -180,4 +180,33 @@ class JobCreateAwareEntityDictionaryTest {
         assertThat(seenInsideRead.get()).isSameAs(uninitialized);
         assertThat(ProtectedFieldGuardDataStore.isInToManyRead()).isFalse();
     }
+
+    @Test
+    @SuppressWarnings("unchecked")
+    void setValueDoesNotOverwriteUninitializedJobPersistentCollection() {
+        Organization org = new Organization();
+        List<Job> orgUninitialized = uninitializedCollection();
+        org.setJob(orgUninitialized);
+
+        Workspace ws = new Workspace();
+        List<Job> wsUninitialized = uninitializedCollection();
+        ws.setJob(wsUninitialized);
+
+        JsonApiRequestScope scope = jobCreateScope("job", true, false);
+        List<Job> orgScratch = (List<Job>) dictionary.getValue(org, "job", scope);
+        orgScratch.add(new Job());
+        dictionary.setValue(org, "job", orgScratch);
+
+        List<Job> wsScratch = (List<Job>) dictionary.getValue(ws, "job", scope);
+        wsScratch.add(new Job());
+        dictionary.setValue(ws, "job", wsScratch);
+
+        assertThat(org.getJob()).isSameAs(orgUninitialized);
+        assertThat(ws.getJob()).isSameAs(wsUninitialized);
+
+        List<Job> initializedReplacement = List.of(new Job());
+        org.setJob(List.of());
+        dictionary.setValue(org, "job", initializedReplacement);
+        assertThat(org.getJob()).isSameAs(initializedReplacement);
+    }
 }

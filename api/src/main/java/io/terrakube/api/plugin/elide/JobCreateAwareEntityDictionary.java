@@ -16,6 +16,7 @@ import io.terrakube.api.rs.Organization;
 import io.terrakube.api.rs.job.Job;
 import io.terrakube.api.rs.workspace.Workspace;
 import org.hibernate.Hibernate;
+import org.hibernate.collection.spi.PersistentCollection;
 
 import java.util.ArrayList;
 import java.util.HashMap;
@@ -60,6 +61,18 @@ public class JobCreateAwareEntityDictionary extends EntityDictionary {
             return new ArrayList<>();
         }
         return value;
+    }
+
+    @Override
+    public void setValue(Object entity, String fieldName, Object value) {
+        if ("job".equals(fieldName) && !(value instanceof PersistentCollection<?>)) {
+            Object current = entity instanceof Organization org ? org.getJob()
+                    : entity instanceof Workspace ws ? ws.getJob() : null;
+            if (current != null && !Hibernate.isInitialized(current)) {
+                return;
+            }
+        }
+        super.setValue(entity, fieldName, value);
     }
 
     private static boolean shouldAvoidHydratingJobCollection(

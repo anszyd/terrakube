@@ -152,6 +152,7 @@ class JobCreationQueryCountTests extends ServerApplicationTests {
         team.setRole("admin");
         team.setPlanJob(true);
         team.setApproveJob(true);
+        team.setDestroyJob(true);
         team.setManageJob(true);
         team.setManageWorkspace(true);
         team.setManageState(true);
