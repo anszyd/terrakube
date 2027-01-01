@@ -67,8 +67,10 @@ export const VCSSettings = ({ vcsMode, vcsId, managePermission = true }: Props) 
     const count = (path: string) => axiosInstance.get(path).then((response) => response.data.data?.length ?? 0);
     Promise.all([
       axiosInstance
-        .get(`organization/${orgid}/vcs/${item.id}?include=workspace`)
-        .then((response) => response.data.included?.length ?? 0),
+        .get(
+          `organization/${orgid}/workspace?filter[workspace]=vcs.id==${item.id}&page[size]=1&page[totals]&fields[workspace]=name`
+        )
+        .then((response) => response.data.meta?.page?.totalRecords ?? response.data.data?.length ?? 0),
       count(`organization/${orgid}/module?filter[module]=vcs.id==${item.id}&fields[module]=name`),
       count(`policy_set?filter[policy_set]=vcs.id==${item.id}&fields[policy_set]=name`),
     ])
