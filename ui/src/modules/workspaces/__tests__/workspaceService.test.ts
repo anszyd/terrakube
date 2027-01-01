@@ -157,7 +157,16 @@ describe("workspaceService.listWorkspaces", () => {
 });
 
 describe("workspaceService.listWorkspacePage", () => {
-  beforeEach(() => mockApiPost.mockReset());
+  beforeEach(() => {
+    mockApiPost.mockReset();
+    mockAuxGet.mockReset();
+    mockAuxGet.mockResolvedValue({ status: 200, data: { statusCounts: {}, policyCounts: {}, driftCounts: {} } });
+    window._env_ = {
+      ...window._env_,
+      REACT_APP_TERRAKUBE_API_URL: "https://api.example.com/api/v1",
+      REACT_APP_TERRAKUBE_PUBLIC_URL: "",
+    };
+  });
 
   it.each([
     ["clean", "driftStatus=='clean'"],
@@ -175,20 +184,34 @@ describe("workspaceService.listWorkspacePage", () => {
     expect(mockApiPost.mock.calls[0][1].variables.filter).toContain(expected);
   });
 
-  it("filters by drift and counts the drifted workspaces only when the list asks for it", async () => {
+  it("filters by drift and fetches counts from the facets endpoint without GraphQL facet aliases", async () => {
     mockApiPost.mockResolvedValue({ isError: false, responseCode: 200, data: {} });
+    mockAuxGet.mockResolvedValueOnce({
+      status: 200,
+      data: { statusCounts: { All: 10, drifted: 3 }, policyCounts: { All: 10 }, driftCounts: { All: 10, drifted: 3 } },
+    });
     const request = { organizationId: "org", first: 20, after: 0, sort: "name_asc" as const, projectId: "p1" };
 
-    await workspaceService.listWorkspacePage({ ...request, drift: true });
+    const withDriftRes = await workspaceService.listWorkspacePage({ ...request, drift: true });
     const withDrift = mockApiPost.mock.calls[0][1];
     expect(withDrift.variables.filter).toContain("driftStatus==drifted");
-    expect(withDrift.query).toContain("drifted: workspace(");
+    expect(withDrift.query).not.toContain("drifted: workspace(");
+    expect(withDriftRes.data?.statusCounts.drifted).toBe(3);
+    expect(mockAuxGet).toHaveBeenCalledWith("https://api.example.com/workspaces/v1/organization/org/facets", {
+      params: { projectId: "p1", drift: true },
+      auxClass: "workspace-facets",
+    });
 
     mockApiPost.mockClear();
+    mockAuxGet.mockClear();
     await workspaceService.listWorkspacePage({ ...request });
     const without = mockApiPost.mock.calls[0][1];
     expect(without.query).not.toContain("drifted: workspace(");
     expect(without.variables.filter).not.toContain("driftStatus");
+    expect(mockAuxGet).toHaveBeenCalledWith("https://api.example.com/workspaces/v1/organization/org/facets", {
+      params: { projectId: "p1" },
+      auxClass: "workspace-facets",
+    });
   });
 
   it("matches the full request exercised by the API integration test", async () => {
@@ -234,12 +257,13 @@ describe("workspaceService.listWorkspacePage", () => {
     const { variables } = JSON.parse(JSON.stringify(mockApiPost.mock.calls[0][1]));
     const waiting = '(lastJobStatus=="waitingApproval",job.status=="waitingApproval")';
     expect(variables.filter).toBe(waiting);
-    expect(variables.status_waitingApproval).toBe(waiting);
-    // Every other status still filters on lastJobStatus alone.
-    expect(variables.status_pending).toBe('lastJobStatus=="pending"');
+    expect(mockAuxGet).toHaveBeenCalledWith("https://api.example.com/workspaces/v1/organization/org-1/facets", {
+      params: { status: "waitingApproval" },
+      auxClass: "workspace-facets",
+    });
   });
 
-  it("omits status count queries during polling but keeps the page total", async () => {
+  it("omits facet requests during polling but keeps the page total", async () => {
     mockApiPost.mockResolvedValue({ isError: false, responseCode: 200, data: {} });
     await workspaceService.listWorkspacePage({ organizationId: "org-1", first: 20, after: 0, sort: "status" }, false);
     const { query, variables } = mockApiPost.mock.calls[0][1];
@@ -249,9 +273,10 @@ describe("workspaceService.listWorkspacePage", () => {
     expect(query).not.toMatch(/\w+: workspace/);
     expect(query).not.toContain("$statusAll");
     expect(variables.sort).toBe("lastJobStatus,id");
+    expect(mockAuxGet).not.toHaveBeenCalled();
   });
 
-  it("uses Elide pagination, RSQL filtering, sorting, and page totals", async () => {
+  it("uses Elide pagination, RSQL filtering, sorting, and /workspaces/v1 facets in parallel", async () => {
     mockApiPost.mockResolvedValue({
       isError: false,
       responseCode: 200,
@@ -279,24 +304,28 @@ describe("workspaceService.listWorkspacePage", () => {
                   ],
                   pageInfo: { endCursor: "40", hasNextPage: true, totalRecords: 42 },
                 },
-                statusAll: { pageInfo: { totalRecords: 42 } },
-                status_waitingApproval: { pageInfo: { totalRecords: 1 } },
-                status_failed: { pageInfo: { totalRecords: 2 } },
-                status_pending: { pageInfo: { totalRecords: 3 } },
-                status_queue: { pageInfo: { totalRecords: 4 } },
-                status_running: { pageInfo: { totalRecords: 5 } },
-                status_completed: { pageInfo: { totalRecords: 6 } },
-                status_NeverExecuted: { pageInfo: { totalRecords: 7 } },
-                status_rejected: { pageInfo: { totalRecords: 8 } },
-                policyAll: { pageInfo: { totalRecords: 5 } },
-                policy_COMPLIANT: { pageInfo: { totalRecords: 3 } },
-                policy_NON_COMPLIANT: { pageInfo: { totalRecords: 1 } },
-                policy_EXEMPTED: { pageInfo: { totalRecords: 0 } },
-                policy_UNKNOWN: { pageInfo: { totalRecords: 1 } },
               },
             },
           ],
         },
+      },
+    });
+    mockAuxGet.mockResolvedValueOnce({
+      status: 200,
+      data: {
+        statusCounts: {
+          All: 42,
+          waitingApproval: 1,
+          failed: 2,
+          pending: 3,
+          queue: 4,
+          running: 5,
+          completed: 6,
+          NeverExecuted: 7,
+          rejected: 8,
+        },
+        policyCounts: { All: 5, COMPLIANT: 3, NON_COMPLIANT: 1, EXEMPTED: 0, UNKNOWN: 1 },
+        driftCounts: {},
       },
     });
 
@@ -322,27 +351,27 @@ describe("workspaceService.listWorkspacePage", () => {
           filter:
             '(name=ini="*platform*",description=ini="*platform*");workspaceTag.tagId=="tag-1";workspaceTag.value=="prod";project.id=="project-1";lastJobStatus=="running";policyComplianceStatus=="NON_COMPLIANT"',
           sort: "-lastJobDate,-id",
-          statusAll:
-            '(name=ini="*platform*",description=ini="*platform*");workspaceTag.tagId=="tag-1";workspaceTag.value=="prod";project.id=="project-1";policyComplianceStatus=="NON_COMPLIANT"',
-          policyAll:
-            '(name=ini="*platform*",description=ini="*platform*");workspaceTag.tagId=="tag-1";workspaceTag.value=="prod";project.id=="project-1";lastJobStatus=="running"',
-          policy_UNKNOWN:
-            '(name=ini="*platform*",description=ini="*platform*");workspaceTag.tagId=="tag-1";workspaceTag.value=="prod";project.id=="project-1";lastJobStatus=="running";(policyComplianceStatus=isnull=true,policyComplianceStatus==UNKNOWN)',
         }),
       }),
       { dataWrapped: true, contentType: "application/json" }
     );
+    expect(mockAuxGet).toHaveBeenCalledWith("https://api.example.com/workspaces/v1/organization/org-1/facets", {
+      params: {
+        projectId: "project-1",
+        search: "platform",
+        status: "running",
+        policyStatus: "NON_COMPLIANT",
+        tag: ["tag-1=prod"],
+      },
+      auxClass: "workspace-facets",
+    });
     expect(result.data?.organizationName).toBe("Acme");
     expect(mockApiPost.mock.calls[0][1].query).toContain("filter: $filter");
-    expect(mockApiPost.mock.calls[0][1].query).toContain("filter: $statusAll");
-    expect(mockApiPost.mock.calls[0][1].query).toContain("policy_COMPLIANT: workspace");
+    expect(mockApiPost.mock.calls[0][1].query).not.toContain("policy_COMPLIANT: workspace");
     expect(result.data?.pageInfo).toEqual({ endCursor: "40", hasNextPage: true, totalRecords: 42 });
     expect(result.data?.statusCounts.running).toBe(5);
     expect(result.data?.statusCounts.NeverExecuted).toBe(7);
     expect(result.data?.statusCounts.rejected).toBe(8);
-    expect(mockApiPost.mock.calls[0][1].variables).toEqual(
-      expect.objectContaining({ status_rejected: expect.stringContaining('lastJobStatus=="rejected"') })
-    );
     expect(result.data?.policyCounts).toEqual({ All: 5, COMPLIANT: 3, NON_COMPLIANT: 1, EXEMPTED: 0, UNKNOWN: 1 });
     expect(result.data?.workspaces[0]).toEqual(
       expect.objectContaining({
