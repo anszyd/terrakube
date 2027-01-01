@@ -408,4 +408,27 @@ class JobReconciliationServiceTest {
             org.springframework.transaction.support.TransactionSynchronizationManager.clearSynchronization();
         }
     }
+
+    @Test
+    void waitingApprovalIsRetainedWithoutIncrementingAnomalyMetric() {
+        SimpleMeterRegistry registry = new SimpleMeterRegistry();
+        JobReconciliationService meteredSubject = new JobReconciliationService(
+                jobRepository, mock(JobOutcomeMetrics.class), stepRepository,
+                new WorkspaceJobStatusService(jobRepository, workspaceRepository),
+                new JobTerminalStateDeriver(), jobNotificationTrigger, jobStatusChangeService,
+                scheduleJobService, scheduler, new JobReconciliationMetrics(registry),
+                runTriggerEventWriter, workspaceCostTrackingService);
+
+        Job waiting = job(762, JobStatus.waitingApproval);
+        doReturn(waiting).when(jobRepository).lockForUpdate(762);
+        doReturn(List.of(step(JobStatus.completed, 100))).when(stepRepository).findByJobId(762);
+
+        ReconciliationResult result = meteredSubject.reconcile(762, false);
+
+        assertThat(result.derivedOutcome()).isEqualTo(DerivedOutcome.RETAIN_WAITING_APPROVAL);
+        assertThat(result.disposition()).isEqualTo(ReconciliationDisposition.HELD_ANOMALY);
+        assertThat(waiting.getStatus()).isEqualTo(JobStatus.waitingApproval);
+        assertThat(registry.find("terrakube.scheduler.reconciliation.anomalies").counter()).isNull();
+        verify(jobRepository, never()).save(any());
+    }
 }

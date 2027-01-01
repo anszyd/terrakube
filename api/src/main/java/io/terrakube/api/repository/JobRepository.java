@@ -209,6 +209,20 @@ public interface JobRepository extends JpaRepository<Job, Integer> {
     List<Job> findAllByStatusInOrderByIdAsc(List<JobStatus> status);
     List<Job> findAllByOrganizationNameAndStatusInOrderByIdAsc(String organizationName, List<JobStatus> status);
 
+    /**
+     * Ids of rejected jobs that still have incomplete ({@code pending}/{@code running}) steps
+     * because {@code ScheduleJob.finishRejection()} has not completed yet (e.g. API crash or
+     * scheduler error between committing {@code status = rejected} and scheduling the wake).
+     */
+    @Query("SELECT j.id FROM job j JOIN j.workspace w" +
+            " WHERE j.status = io.terrakube.api.rs.job.JobStatus.rejected" +
+            "   AND j.deleted = false" +
+            "   AND w.deleted = false" +
+            "   AND EXISTS (SELECT 1 FROM step s WHERE s.job = j" +
+            "               AND s.status IN (io.terrakube.api.rs.job.JobStatus.pending, io.terrakube.api.rs.job.JobStatus.running))" +
+            " ORDER BY j.id ASC")
+    List<Integer> findRejectedJobIdsWithIncompleteSteps();
+
     @Query("SELECT count(j) FROM job j WHERE j.via = :via AND j.status IN :statuses")
     long countByViaAndStatusIn(@Param("via") String via, @Param("statuses") List<JobStatus> statuses);
 

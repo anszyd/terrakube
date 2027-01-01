@@ -30,6 +30,7 @@ import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
 @ExtendWith(MockitoExtension.class)
@@ -228,5 +229,53 @@ class JobManageHookTest {
         verify(workspaceRepository).updateLastJobStatus(any(), any(), any());
         verify(scheduleJobService).createJobContext(job);
         verify(jobStatusPublisher).publish(any(), any());
+    }
+
+    @Test
+    void updateToWaitingApprovalSkipsSchedulingAndLeavesTriggerDeletionToScheduler() throws Exception {
+        UUID workspaceId = UUID.randomUUID();
+        Workspace workspace = new Workspace();
+        workspace.setId(workspaceId);
+        workspace.setOrganization(new Organization());
+
+        UUID organizationId = UUID.randomUUID();
+        Organization organization = new Organization();
+        organization.setId(organizationId);
+
+        Job job = new Job();
+        job.setId(48);
+        job.setWorkspace(workspace);
+        job.setOrganization(organization);
+        job.setStatus(JobStatus.waitingApproval);
+
+        JobManageHook hook = new JobManageHook(scheduleJobService, new WorkspaceJobStatusService(jobRepository, workspaceRepository), jobStatusPublisher, addressRepository);
+        hook.execute(LifeCycleHookBinding.Operation.UPDATE, LifeCycleHookBinding.TransactionPhase.POSTCOMMIT, job, null, Optional.empty());
+
+        verifyNoInteractions(scheduleJobService);
+        verify(jobStatusPublisher).publish(new JobStatusEvent(48, workspaceId.toString(), "waitingApproval"), organizationId.toString());
+    }
+
+    @Test
+    void updateToApprovedWakesJobImmediately() throws Exception {
+        UUID workspaceId = UUID.randomUUID();
+        Workspace workspace = new Workspace();
+        workspace.setId(workspaceId);
+        workspace.setOrganization(new Organization());
+
+        UUID organizationId = UUID.randomUUID();
+        Organization organization = new Organization();
+        organization.setId(organizationId);
+
+        Job job = new Job();
+        job.setId(49);
+        job.setWorkspace(workspace);
+        job.setOrganization(organization);
+        job.setStatus(JobStatus.approved);
+
+        JobManageHook hook = new JobManageHook(scheduleJobService, new WorkspaceJobStatusService(jobRepository, workspaceRepository), jobStatusPublisher, addressRepository);
+        hook.execute(LifeCycleHookBinding.Operation.UPDATE, LifeCycleHookBinding.TransactionPhase.POSTCOMMIT, job, null, Optional.empty());
+
+        verify(scheduleJobService).createJobContextNow(job);
+        verify(jobStatusPublisher).publish(new JobStatusEvent(49, workspaceId.toString(), "approved"), organizationId.toString());
     }
 }

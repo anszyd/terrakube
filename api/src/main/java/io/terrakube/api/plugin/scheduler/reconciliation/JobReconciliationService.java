@@ -88,6 +88,8 @@ public class JobReconciliationService {
             case ALREADY_TERMINAL:
                 return result(jobId, job, outcome, null, ReconciliationDisposition.ALREADY_TERMINAL, evidence);
             case RETAIN_WAITING_APPROVAL:
+                log.debug("Reconciliation retained waitingApproval job {}: steps={}", jobId, evidence);
+                return result(jobId, job, outcome, null, ReconciliationDisposition.HELD_ANOMALY, evidence);
             case ANOMALY:
                 metrics.anomaly();
                 log.warn("Reconciliation held job {}: status={}, derived={}, steps={}",

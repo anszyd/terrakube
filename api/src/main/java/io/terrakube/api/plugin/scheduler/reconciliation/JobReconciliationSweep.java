@@ -142,6 +142,7 @@ public class JobReconciliationSweep implements org.quartz.Job {
                 failIfExecutorHeartbeatExpired(job, redisRecentlyRestarted);
             }
         }
+        reconcileRejectedJobsWithIncompleteSteps();
         if (properties.isSweepEnabled()) {
             repairStaleWorkspaceStatus();
         }
@@ -201,6 +202,15 @@ public class JobReconciliationSweep implements org.quartz.Job {
                 || s.getStatus() == JobStatus.running
                 || s.getStatus() == JobStatus.queue);
         if (steps.isEmpty() || hasActiveWork) {
+            return null;
+        }
+        // A waitingApproval job with only completed/notExecuted steps is legitimately waiting on a
+        // human decision, not stuck. Skip acquiring Redis/DB locks every 30s unless a step actually
+        // failed, cancelled, or was rejected (which JobTerminalStateDeriver still reconciles).
+        if (job.getStatus() == JobStatus.waitingApproval && steps.stream().noneMatch(s ->
+                s.getStatus() == JobStatus.failed
+                || s.getStatus() == JobStatus.cancelled
+                || s.getStatus() == JobStatus.rejected)) {
             return null;
         }
         Optional<ExecutionLease> lease = ExecutionLease.acquire(redisTemplate, job.getId(), EXECUTION_LOCK_TTL, Duration.ZERO);
@@ -284,6 +294,12 @@ public class JobReconciliationSweep implements org.quartz.Job {
             }
             return;
         }
+        if (job.getStatus() == JobStatus.waitingApproval) {
+            // waitingApproval jobs wait on human input and are woken via JobManageHook /
+            // RemoteTfeService (on approve/reject/cancel) or InactiveJobs (if a timeout is set).
+            // Never recreate a 30s repeating Quartz trigger while waiting for approval.
+            return;
+        }
         try {
             JobKey key = new JobKey(PREFIX_JOB_CONTEXT + job.getId());
             if (!scheduler.checkExists(key)) {
@@ -296,6 +312,30 @@ public class JobReconciliationSweep implements org.quartz.Job {
             log.info("Job {}'s trigger was recreated by another cluster member first, ignoring", job.getId());
         } catch (SchedulerException e) {
             log.warn("Could not reconcile trigger for Job {}, will retry next sweep: {}", job.getId(), e.getMessage());
+        }
+    }
+
+    // ACTIVE_STATUSES excludes rejected (a terminal status). If an API crash or scheduler failure
+    // dropped JobManageHook's one-shot wake after committing status=rejected, ScheduleJob.finishRejection()
+    // (onReject scripts, step closure, VCS status) would never run unless the sweep restores a trigger.
+    private void reconcileRejectedJobsWithIncompleteSteps() {
+        for (int jobId : jobRepository.findRejectedJobIdsWithIncompleteSteps()) {
+            List<Step> steps = stepRepository.findByJobId(jobId);
+            boolean hasIncompleteSteps = steps.stream().anyMatch(s ->
+                    s.getStatus() == JobStatus.pending || s.getStatus() == JobStatus.running);
+            if (!hasIncompleteSteps) {
+                continue;
+            }
+            try {
+                JobKey key = new JobKey(PREFIX_JOB_CONTEXT + jobId);
+                if (!scheduler.checkExists(key)) {
+                    log.warn("Rejected job {} still has incomplete steps and no Quartz trigger, restoring recurring context", jobId);
+                    scheduleJobService.ensureRecurringContext(jobId);
+                    metrics.quartzTriggerRecreated();
+                }
+            } catch (SchedulerException | RuntimeException e) {
+                log.warn("Could not reconcile trigger for rejected Job {}, will retry next sweep: {}", jobId, e.getMessage());
+            }
         }
     }
 
