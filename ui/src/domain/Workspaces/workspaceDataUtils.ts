@@ -72,13 +72,8 @@ const WORKSPACE_FIELDS =
   "globalRemoteState,iacType,lastJobDate,lastJobStatus,lockDescription,locked,moduleSshKey,name," +
   "policyComplianceStatus,policyHardViolations,policySoftViolations,projectRemoteState,requireApproveToApply," +
   "restrictApplyToConfiguredBranch,sharedIds,source,terraformVersion," +
-  "updatedBy,updatedDate,access,agent,history,job,notificationConfiguration,organization,project,reference," +
+  "updatedBy,updatedDate,access,agent,history,notificationConfiguration,organization,project,reference," +
   "runTriggers,schedule,sourceRunTriggers,ssh,variable,vcs,webhook,workspaceTag";
-
-// Without planDurationMs/applyDurationMs, which would load every job's steps.
-const JOB_FIELDS =
-  "fields[job]=status,via,comments,createdBy,createdDate,updatedDate,commitId,templateReference,approvedBy,approvedAt," +
-  "approvalTeam,prCommentError,prNumber,planAdd,planChange,planDestroy,driftResult";
 
 // The header, status strip and rail read these on every tab; the newest history entry also feeds the state preview.
 const BASE_INCLUDE = "history,vcs,organization,project";
@@ -108,9 +103,10 @@ const BASE_REQUEST: WorkspacePageRequest = {
   schedule: false,
 };
 
+// Jobs are loaded separately via server-side pagination (runService.ts) so large workspaces never
+// materialize their entire lifetime job history on every workspace load or 10s poll.
 const JOBS_REQUEST: WorkspacePageRequest = {
   ...BASE_REQUEST,
-  query: pageQuery(`job,${BASE_INCLUDE}`, [...BASE_FIELDS, JOB_FIELDS]),
   jobs: true,
 };
 
@@ -319,7 +315,7 @@ export async function setupWorkspaceIncludes(
     setGlobalVariables([...globalVariables].sort(byKey));
     setGlobalEnvVariables([...globalEnvVariables].sort(byKey));
   }
-  if (request.jobs) {
+  if (request.jobs && jobs.length > 0) {
     setJobs(jobs);
   }
   setHistory(history);

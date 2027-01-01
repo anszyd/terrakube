@@ -28,6 +28,7 @@ type Props = {
   status: string;
   onStatusChange: (status: string) => void;
   statusCounts: Record<string, number>;
+  showAllStatuses?: boolean;
   templateIds: string[];
   onTemplateIdsChange: (ids: string[]) => void;
   templateOptions: { label: string; value: string }[];
@@ -39,6 +40,7 @@ export default function RunFilter({
   status,
   onStatusChange,
   statusCounts,
+  showAllStatuses = false,
   templateIds,
   onTemplateIdsChange,
   templateOptions,
@@ -46,7 +48,7 @@ export default function RunFilter({
   onSearchChange,
 }: Props) {
   const statuses = [...new Set([ALL_RUNS, ...RUN_STATUSES, ...Object.keys(statusCounts)])].filter(
-    (s) => s === ALL_RUNS || s === status || (statusCounts[s] ?? 0) > 0
+    (s) => showAllStatuses || s === ALL_RUNS || s === status || (statusCounts[s] ?? 0) > 0
   );
   const hasActiveFilters = status !== ALL_RUNS || templateIds.length > 0 || search !== "";
 
@@ -92,7 +94,7 @@ export default function RunFilter({
               cloneElement(getWorkspaceStatusIcon(value), { spin: false, "aria-hidden": true })
             )}
             {value === ALL_RUNS ? "All" : getWorkspaceStatusText(value)}
-            <span className="workspace-status-count">{statusCounts[value] ?? 0}</span>
+            {statusCounts[value] !== undefined && <span className="workspace-status-count">{statusCounts[value]}</span>}
           </button>
         ))}
         {hasActiveFilters && (

@@ -17,6 +17,7 @@ import PlanSummaryText from "./PlanSummaryText";
 import { EmptyState } from "@/components/feedback/EmptyState";
 import { formatDateTime, formatDuration } from "@/modules/utils/dates";
 import { approveRuns } from "@/modules/projects/bulkWorkspaceActions";
+import { listWorkspaceRunsPage } from "@/modules/workspaces/runService";
 import DisabledReason from "@/modules/projects/DisabledReason";
 import { isTerminalStatus } from "@/domain/Jobs/stepStatus";
 import "@/domain/Jobs/runTokens.css";
@@ -59,6 +60,15 @@ type Props = {
   policyState?: PolicyReadState;
   /** Called after a run was approved, so the page can load the run again. */
   onApproved?: () => void;
+  /** When provided, fetches only the current page (and filters) from the API instead of slicing `jobs`. */
+  serverPaginated?: {
+    organizationId: string;
+    workspaceId: string;
+    iacType?: string;
+    refreshKey?: number;
+  };
+  /** Optional newest run ID used for the "Current" badge when server-paginated. */
+  currentRunId?: string;
 };
 
 // Only a failed policy check holds a run back, as in the bulk approval: advisory warnings do not block approval.
@@ -149,6 +159,8 @@ export default function RunList({
   policyByRun,
   policyState = "ready",
   onApproved,
+  serverPaginated,
+  currentRunId,
 }: Props) {
   const pageKey = scopedKey(RUNS_PAGE_KEY, workspaceId);
   const filterKey = scopedKey(RUNS_FILTER_KEY, workspaceId);
@@ -157,12 +169,56 @@ export default function RunList({
   const [templateNames, setTemplateNames] = useState<{ [key: string]: string }>({});
   const { orgid } = useParams();
   // A deep link has the organization in the URL before anything has put it in sessionStorage.
-  const organizationId = orgid ?? sessionStorage.getItem(ORGANIZATION_ARCHIVE);
+  const organizationId = serverPaginated?.organizationId ?? orgid ?? sessionStorage.getItem(ORGANIZATION_ARCHIVE);
   const [status, setStatus] = useState<string>(sessionStorage.getItem(filterKey) || ALL_RUNS);
   const [templateIds, setTemplateIds] = useState<string[]>(
     safeJsonParse(sessionStorage.getItem(templateFilterKey), [])
   );
   const [search, setSearch] = useState("");
+  const [debouncedSearch, setDebouncedSearch] = useState("");
+  const [serverJobs, setServerJobs] = useState<FlatJob[]>([]);
+  const [serverTotal, setServerTotal] = useState<number>(0);
+  const [serverLoaded, setServerLoaded] = useState<boolean>(false);
+
+  useEffect(() => {
+    const timer = window.setTimeout(() => setDebouncedSearch(search), 250);
+    return () => window.clearTimeout(timer);
+  }, [search]);
+
+  useEffect(() => {
+    if (!serverPaginated) return;
+    let alive = true;
+    listWorkspaceRunsPage(serverPaginated.organizationId, serverPaginated.workspaceId, {
+      page: currentPage,
+      pageSize: PAGE_SIZE,
+      status,
+      templateIds,
+      search: debouncedSearch,
+      iacType: serverPaginated.iacType,
+    })
+      .then((res) => {
+        if (!alive) return;
+        setServerJobs(res.jobs);
+        setServerTotal(res.totalRecords);
+        setServerLoaded(true);
+      })
+      .catch(() => {
+        if (!alive) return;
+        setServerLoaded(true);
+      });
+    return () => {
+      alive = false;
+    };
+  }, [
+    serverPaginated?.organizationId,
+    serverPaginated?.workspaceId,
+    serverPaginated?.iacType,
+    serverPaginated?.refreshKey,
+    currentPage,
+    status,
+    templateIds,
+    debouncedSearch,
+  ]);
 
   useEffect(() => {
     sessionStorage.setItem(pageKey, currentPage.toString());
@@ -190,23 +246,32 @@ export default function RunList({
   }, [organizationId]);
 
   const statusCounts = useMemo(() => {
+    if (serverPaginated) {
+      return status === ALL_RUNS ? { [ALL_RUNS]: serverTotal } : { [status]: serverTotal };
+    }
     const counts: Record<string, number> = { [ALL_RUNS]: jobs.length };
     jobs.forEach((job) => {
       counts[job.status] = (counts[job.status] ?? 0) + 1;
     });
     return counts;
-  }, [jobs]);
+  }, [jobs, serverPaginated, status, serverTotal]);
 
-  const templateOptions = useMemo(
-    () =>
-      [...new Set(jobs.map((job) => job.templateReference).filter((id): id is string => Boolean(id)))].map((id) => ({
+  const templateOptions = useMemo(() => {
+    if (serverPaginated) {
+      return Object.entries(templateNames).map(([value, label]) => ({ label, value }));
+    }
+    return [...new Set(jobs.map((job) => job.templateReference).filter((id): id is string => Boolean(id)))].map(
+      (id) => ({
         label: templateNames[id] || `Template ${id}`,
         value: id,
-      })),
-    [jobs, templateNames]
-  );
+      })
+    );
+  }, [jobs, serverPaginated, templateNames]);
 
   const sortedJobs = useMemo(() => {
+    if (serverPaginated) {
+      return serverJobs;
+    }
     const query = search.trim().toLowerCase();
     return jobs
       .filter((job) => status === ALL_RUNS || job.status === status)
@@ -218,19 +283,26 @@ export default function RunList({
           !query || [job.title, job.createdBy, job.commitId, `#${job.id}`].some((v) => v?.toLowerCase().includes(query))
       )
       .sort((a, b) => parseInt(b.id) - parseInt(a.id));
-  }, [jobs, status, templateIds, search]);
+  }, [jobs, serverPaginated, serverJobs, status, templateIds, search]);
 
-  const paginatedJobs = sortedJobs.slice((currentPage - 1) * PAGE_SIZE, currentPage * PAGE_SIZE);
+  const totalCount = serverPaginated ? serverTotal : sortedJobs.length;
+  const paginatedJobs = serverPaginated
+    ? serverJobs
+    : sortedJobs.slice((currentPage - 1) * PAGE_SIZE, currentPage * PAGE_SIZE);
 
   // The newest run of the workspace, whatever the filters show.
-  const currentId = jobs.reduce((max, job) => Math.max(max, parseInt(job.id)), -1).toString();
+  const currentId =
+    currentRunId ??
+    (serverPaginated
+      ? (serverJobs[0]?.id ?? "-1")
+      : jobs.reduce((max, job) => Math.max(max, parseInt(job.id)), -1).toString());
 
   // Back to the first page when the filters leave fewer pages than the saved one.
   useEffect(() => {
-    if (currentPage > 1 && Math.ceil(sortedJobs.length / PAGE_SIZE) < currentPage) {
+    if (currentPage > 1 && Math.ceil(totalCount / PAGE_SIZE) < currentPage) {
       setCurrentPage(1);
     }
-  }, [sortedJobs.length, currentPage]);
+  }, [totalCount, currentPage]);
 
   // A second click while the dialog is open would stack another one, and approve the run twice.
   const confirming = useRef(false);
@@ -265,27 +337,41 @@ export default function RunList({
     setSearch("");
   };
 
+  const hasActiveFilters = status !== ALL_RUNS || templateIds.length > 0 || search.trim() !== "";
+  const headerTotal = serverPaginated ? serverTotal : jobs.length;
+  const isEmptyWorkspace = serverPaginated ? serverLoaded && !hasActiveFilters && serverTotal === 0 : jobs.length === 0;
+
   return (
     <section className="run-list-section" aria-labelledby="run-list-title">
       <Typography.Title level={3} id="run-list-title">
-        Runs ({jobs.length})
+        Runs ({headerTotal})
       </Typography.Title>
-      {jobs.length === 0 ? (
+      {isEmptyWorkspace ? (
         <EmptyState description="No runs yet. Use Run now to start the first plan for this workspace." />
       ) : (
         <>
           <RunFilter
             status={status}
-            onStatusChange={setStatus}
+            onStatusChange={(next) => {
+              setStatus(next);
+              setCurrentPage(1);
+            }}
             statusCounts={statusCounts}
+            showAllStatuses={Boolean(serverPaginated)}
             templateIds={templateIds}
-            onTemplateIdsChange={setTemplateIds}
+            onTemplateIdsChange={(next) => {
+              setTemplateIds(next);
+              setCurrentPage(1);
+            }}
             templateOptions={templateOptions}
             search={search}
-            onSearchChange={setSearch}
+            onSearchChange={(next) => {
+              setSearch(next);
+              setCurrentPage(1);
+            }}
           />
           {/* The filters are remembered for the session, so a list that looks short says why. */}
-          {sortedJobs.length > 0 && (status !== ALL_RUNS || templateIds.length > 0 || search.trim() !== "") && (
+          {!serverPaginated && sortedJobs.length > 0 && hasActiveFilters && (
             <div className="run-list-filter-note">
               Showing {sortedJobs.length} of {jobs.length} runs.{" "}
               <Button type="link" size="small" onClick={clearFilters}>
@@ -379,12 +465,12 @@ export default function RunList({
               })}
             </ul>
           )}
-          {sortedJobs.length > PAGE_SIZE && (
+          {totalCount > PAGE_SIZE && (
             <Pagination
               className="run-list-pagination"
               current={currentPage}
               pageSize={PAGE_SIZE}
-              total={sortedJobs.length}
+              total={totalCount}
               onChange={setCurrentPage}
               showSizeChanger={false}
             />

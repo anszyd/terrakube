@@ -39,6 +39,7 @@ import {
 } from "antd";
 
 import { lazy, Suspense, useEffect, useRef, useState } from "react";
+import { fetchWorkspaceOverviewRuns } from "@/modules/workspaces/runService";
 import { useJobStatusSubscription, usePolling } from "../../hooks";
 import { BiTerminal } from "react-icons/bi";
 import { FiGitCommit } from "react-icons/fi";
@@ -191,6 +192,7 @@ export const WorkspaceDetails = ({
   const [resource, setResource] = useState<Resource>();
   const [envVariables, setEnvVariables] = useState<FlatVariable[] | null>(null);
   const [jobs, setJobs] = useState<FlatJob[] | null>(null);
+  const [runsRefreshKey, setRunsRefreshKey] = useState(0);
   const [stateDetailsVisible, setStateDetailsVisible] = useState(false);
   const [jobId, setJobId] = useState<string>();
   const [loading, setLoading] = useState(false);
@@ -529,6 +531,13 @@ export const WorkspaceDetails = ({
             if (_loadPermissionSet) loadPermissionSet();
 
             setWorkspace(response.data.data);
+
+            if (request.jobs && organizationId && id) {
+              setRunsRefreshKey((k) => k + 1);
+              fetchWorkspaceOverviewRuns(organizationId, id, response.data.data.attributes?.iacType)
+                .then((overviewJobs) => setJobs(overviewJobs))
+                .catch(() => setJobs([]));
+            }
 
             await setupWorkspaceIncludes(
               response.data,
@@ -1030,6 +1039,17 @@ export const WorkspaceDetails = ({
             policyByRun={policyByRun}
             policyState={policyState}
             onApproved={() => loadWorkspace(false)}
+            serverPaginated={
+              organizationId && id
+                ? {
+                    organizationId,
+                    workspaceId: id,
+                    iacType: workspace.attributes.iacType,
+                    refreshKey: runsRefreshKey,
+                  }
+                : undefined
+            }
+            currentRunId={latestJob?.id}
           />
         );
       case TAB_STATES:
