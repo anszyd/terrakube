@@ -39,6 +39,7 @@ import {
 } from "antd";
 
 import { lazy, Suspense, useEffect, useRef, useState } from "react";
+import { fetchLatestWorkspaceHistory, listWorkspaceHistoryPage } from "@/modules/workspaces/historyService";
 import { useJobStatusSubscription, usePolling } from "../../hooks";
 import { BiTerminal } from "react-icons/bi";
 import { FiGitCommit } from "react-icons/fi";
@@ -90,6 +91,7 @@ import WorkspaceStatusTag from "@/components/display/WorkspaceStatusTag";
 
 import {
   setupWorkspaceIncludes,
+  syncLatestStatePreview,
   getResourceAddress,
   isValidUrl,
   fixSshURL,
@@ -123,6 +125,7 @@ const TAB_STATES = "3";
 const TAB_VARIABLES = "4";
 const TAB_SCHEDULES = "5";
 const TAB_TRIGGERS = "7";
+const HISTORY_PAGE_SIZE = 20;
 
 const WORKSPACE_SECTION_LABELS: Record<string, string> = {
   [TAB_OVERVIEW]: "Overview",
@@ -186,6 +189,9 @@ export const WorkspaceDetails = ({
   const [globalVariables, setGlobalVariables] = useState<FlatVariable[]>([]);
   const [globalEnvVariables, setGlobalEnvVariables] = useState<FlatVariable[]>([]);
   const [history, setHistory] = useState<FlatJobHistory[]>([]);
+  const [historyTotalCount, setHistoryTotalCount] = useState<number | null>(null);
+  const [historyPage, setHistoryPage] = useState(1);
+  const [historyLoading, setHistoryLoading] = useState(false);
   const [schedule, setSchedule] = useState<FlatSchedule[] | null>(null);
   const [open, setOpen] = useState(false);
   const [resource, setResource] = useState<Resource>();
@@ -394,6 +400,9 @@ export const WorkspaceDetails = ({
     setVariables(null);
     setEnvVariables(null);
     setSchedule(null);
+    setHistory([]);
+    setHistoryTotalCount(null);
+    setHistoryPage(1);
     setCollectionVariables([]);
     setCollectionEnvVariables([]);
     setGlobalVariables([]);
@@ -421,6 +430,25 @@ export const WorkspaceDetails = ({
     loadedRequest.current = tabRequest;
     if (addsCollection(tabRequest, loaded)) loadWorkspace(false);
   }, [tabRequest]);
+
+  useEffect(() => {
+    if (activeKey !== TAB_STATES || !organizationId || !id) return;
+    let alive = true;
+    setHistoryLoading(true);
+    listWorkspaceHistoryPage(organizationId, id, historyPage, HISTORY_PAGE_SIZE, workspace?.attributes?.iacType)
+      .then((res) => {
+        if (!alive) return;
+        setHistory(res.items);
+        setHistoryTotalCount(res.totalRecords);
+      })
+      .catch(() => {})
+      .finally(() => {
+        if (alive) setHistoryLoading(false);
+      });
+    return () => {
+      alive = false;
+    };
+  }, [activeKey, organizationId, id, historyPage, workspace?.attributes?.iacType]);
 
   // Keep the Runs view in sync with the URL: viewing /runs/:runid shows that job's
   // details, but navigating back to the bare /runs list (e.g. via the sidebar) must
@@ -529,6 +557,26 @@ export const WorkspaceDetails = ({
             if (_loadPermissionSet) loadPermissionSet();
 
             setWorkspace(response.data.data);
+
+            if (organizationId && id) {
+              const iacType = response.data.data.attributes?.iacType;
+              fetchLatestWorkspaceHistory(organizationId, id, iacType)
+                .then(({ latest, totalRecords }) => {
+                  setHistoryTotalCount(totalRecords);
+                  syncLatestStatePreview(
+                    latest,
+                    currentStateId,
+                    setCurrentStateId,
+                    axiosInstance,
+                    setOutputs,
+                    setResources,
+                    organizationId,
+                    id,
+                    setContextState
+                  );
+                })
+                .catch(() => {});
+            }
 
             await setupWorkspaceIncludes(
               response.data,
@@ -720,7 +768,7 @@ export const WorkspaceDetails = ({
               />
               {workspace.attributes.source === "empty" &&
               workspace.attributes.branch === "remote-content" &&
-              (workspace.relationships?.history?.data?.length || 0) < 1 ? (
+              (historyTotalCount ?? workspace.relationships?.history?.data?.length ?? 0) < 1 ? (
                 <CLIDriven organizationName={organizationNameLocal} workspaceName={workspaceName} />
               ) : (
                 <div>
@@ -1043,6 +1091,22 @@ export const WorkspaceDetails = ({
               workspace={workspace}
               onRollback={loadWorkspace}
               manageState={manageState}
+              page={historyPage}
+              pageSize={HISTORY_PAGE_SIZE}
+              totalRecords={historyTotalCount ?? history.length}
+              loading={historyLoading}
+              onPageChange={(nextPage) => setHistoryPage(nextPage)}
+              loadOlderVersion={async () => {
+                if (!organizationId || !id) return null;
+                const next = await listWorkspaceHistoryPage(
+                  organizationId,
+                  id,
+                  historyPage + 1,
+                  HISTORY_PAGE_SIZE,
+                  workspace.attributes.iacType
+                );
+                return next.items[0] ?? null;
+              }}
             />
           </Suspense>
         );

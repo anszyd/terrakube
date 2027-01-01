@@ -125,6 +125,47 @@ describe("States", () => {
     expect(apiPut).not.toHaveBeenCalled();
     await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
   });
+
+  it("renders server-aligned pagination and loads the older version across a page boundary for diffing", async () => {
+    const api = "https://terrakube-api.test/tfstate/v1/organization/o/workspace/w/state";
+    apiGet.mockImplementation((url: string) =>
+      Promise.resolve({ data: url.endsWith(".raw.json") ? { serial: 1 } : { values: {} } })
+    );
+    const onPageChange = jest.fn();
+    const loadOlderVersion = jest.fn().mockResolvedValue(version("1", `${api}/1.json`, "2026-01-01"));
+    const Paginated = () => {
+      const [visible, setVisible] = useState(false);
+      return (
+        <MemoryRouter>
+          <States
+            history={[version("2", `${api}/2.json`, "2026-01-02")]}
+            runLink={(id) => ({ to: `/runs/${id}` })}
+            stateDetailsVisible={visible}
+            setStateDetailsVisible={setVisible}
+            workspace={{ id: "ws-1" } as Workspace}
+            onRollback={() => {}}
+            manageState
+            page={1}
+            pageSize={1}
+            totalRecords={2}
+            onPageChange={onPageChange}
+            loadOlderVersion={loadOlderVersion}
+          />
+        </MemoryRouter>
+      );
+    };
+    render(<Paginated />);
+
+    const page2 = screen.getByTitle("2");
+    fireEvent.click(page2.querySelector("a") ?? page2);
+    expect(onPageChange).toHaveBeenCalledWith(2, 1);
+
+    fireEvent.click(screen.getByRole("button", { name: "Version 2" }));
+    await waitFor(() => expect(loadOlderVersion).toHaveBeenCalledTimes(1));
+    await waitFor(() => expect(apiGet).toHaveBeenCalledWith(`${api}/1.raw.json`));
+    expect(await screen.findByText(/Compared with the raw state of version/)).toHaveTextContent("#1");
+    expect(await screen.findByText("No changes from the previous version.")).toBeInTheDocument();
+  });
 });
 
 describe("DownloadState", () => {

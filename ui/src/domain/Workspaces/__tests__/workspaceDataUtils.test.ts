@@ -287,7 +287,7 @@ describe("workspacePageRequest", () => {
   const tabs = ["1", "2", "3", "4", "5", "6", "7"];
 
   it("includes each tab's collections only on the tabs that show them", () => {
-    const base = ["history", "vcs", "organization", "project"];
+    const base = ["vcs", "organization", "project"];
     expect(includes("1")).toEqual(["job", ...base]);
     expect(includes("2")).toEqual(["job", ...base]);
     expect(includes("2", true)).toEqual(base);
@@ -377,7 +377,6 @@ describe("workspacePageRequest", () => {
       "updatedDate",
       "access",
       "agent",
-      "history",
       "job",
       "notificationConfiguration",
       "organization",
@@ -456,7 +455,7 @@ describe("setupWorkspaceIncludes on a request without a tab's collections", () =
       "ws-1"
     );
 
-    expect(setters.history).toHaveBeenCalledWith([]);
+    expect(setters.history).not.toHaveBeenCalled();
     [
       setters.variables,
       setters.jobs,
