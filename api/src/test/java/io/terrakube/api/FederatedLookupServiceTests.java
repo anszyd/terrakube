@@ -6,6 +6,7 @@ import io.terrakube.api.plugin.security.groups.dex.DexGroupServiceImpl;
 import io.terrakube.api.repository.FederatedRepository;
 import io.terrakube.api.rs.federated.Federated;
 import io.terrakube.api.rs.federated.claim.FederatedClaim;
+import jakarta.servlet.http.HttpServletRequestWrapper;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.mock.web.MockHttpServletRequest;
@@ -219,6 +220,8 @@ class FederatedLookupServiceTests {
         assertEquals(List.of(), service.findAllByIssuerUrlAndAudience("Terrakube", "Terrakube", request));
         assertEquals(List.of(), service.findAllByIssuerUrlAndAudience("TerrakubeInternal", "TerrakubeInternal"));
         assertEquals(List.of(), service.findAllByIssuerUrlAndAudience("TerrakubeInternal", "TerrakubeInternal", request));
+        assertEquals(List.of(), service.findAllByIssuerUrlAndAudience(ISSUER, ""));
+        assertEquals(List.of(), service.findAllByIssuerUrlAndAudience(ISSUER, null));
         assertEquals(List.of(), service.findAllAuthorized(Map.of("iss", "Terrakube", "aud", "Terrakube")));
         assertEquals(List.of(), service.findAllAuthorized(Map.of("iss", "TerrakubeInternal", "aud", "TerrakubeInternal")));
 
@@ -233,10 +236,11 @@ class FederatedLookupServiceTests {
         FederatedLookupService service = new FederatedLookupService(repository);
         MockHttpServletRequest request = new MockHttpServletRequest();
 
-        // Populated during security filter chain before RequestContextHolder is bound.
-        assertEquals(List.of(provider), service.findAllByIssuerUrlAndAudience(ISSUER, AUDIENCE, request));
+        // Populated during security filter chain (via a wrapped HttpServletRequest) before RequestContextHolder is bound.
+        assertEquals(List.of(provider),
+                service.findAllByIssuerUrlAndAudience(ISSUER, AUDIENCE, new HttpServletRequestWrapper(request)));
 
-        // Reused once RequestContextFilter binds the same HttpServletRequest.
+        // Reused once RequestContextFilter binds the underlying container HttpServletRequest.
         RequestContextHolder.setRequestAttributes(new ServletRequestAttributes(request));
         assertEquals(List.of(provider), service.findAllByIssuerUrlAndAudience(ISSUER, AUDIENCE));
 

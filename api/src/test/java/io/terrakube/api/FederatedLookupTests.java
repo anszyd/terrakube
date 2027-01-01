@@ -12,13 +12,16 @@ import com.nimbusds.jwt.SignedJWT;
 import io.terrakube.api.repository.FederatedRepository;
 import io.terrakube.api.rs.federated.Federated;
 import io.terrakube.api.rs.federated.claim.FederatedClaim;
+import io.terrakube.api.rs.job.Job;
 import jakarta.persistence.EntityManager;
 import jakarta.persistence.EntityManagerFactory;
 import org.hibernate.SessionFactory;
 import org.hibernate.stat.Statistics;
+import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.mockito.MockitoAnnotations;
+import org.quartz.SchedulerException;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.http.HttpStatus;
 import org.springframework.test.context.bean.override.mockito.MockitoSpyBean;
@@ -71,92 +74,84 @@ class FederatedLookupTests extends ServerApplicationTests {
     PlatformTransactionManager transactionManager;
 
     @BeforeEach
-    public void setup() {
+    public void setup() throws SchedulerException {
+        pauseScheduler();
         MockitoAnnotations.openMocks(this);
         when(redisTemplate.opsForValue()).thenReturn(valueOperations);
     }
 
-    @Test
-    void includingOrganizationDoesNotAddFederatedLookups() {
-        long withoutInclude = countFederatedLookups(
-                "/api/v1/organization/" + SIMPLE_ORGANIZATION + "/workspace/" + SIMPLE_WORKSPACE);
-        long withInclude = countFederatedLookups(
-                "/api/v1/organization/" + SIMPLE_ORGANIZATION + "/workspace/" + SIMPLE_WORKSPACE
-                        + "?include=organization");
-
-        assertEquals(withoutInclude, withInclude,
-                "attaching the organization must not re-run the federated lookup per related record");
+    @AfterEach
+    void tearDown() throws SchedulerException {
+        resumeScheduler();
     }
 
     @Test
-    void listingWorkspacesDoesNotAddFederatedLookupsPerRecord() {
-        long singleWorkspace = countFederatedLookups(
-                "/api/v1/organization/" + SIMPLE_ORGANIZATION + "/workspace/" + SIMPLE_WORKSPACE);
-        long allWorkspaces = countFederatedLookups(
-                "/api/v1/organization/" + SIMPLE_ORGANIZATION + "/workspace");
+    void includingOrganizationDoesNotAddFederatedLookups() throws Exception {
+        withFederatedAdminBearer(federatedJwt -> {
+            long withoutInclude = countFederatedLookups(
+                    "/api/v1/organization/" + SIMPLE_ORGANIZATION + "/workspace/" + SIMPLE_WORKSPACE,
+                    federatedJwt);
+            long withInclude = countFederatedLookups(
+                    "/api/v1/organization/" + SIMPLE_ORGANIZATION + "/workspace/" + SIMPLE_WORKSPACE
+                            + "?include=organization",
+                    federatedJwt);
 
-        assertEquals(singleWorkspace, allWorkspaces,
-                "listing every workspace must cost the same federated lookups as fetching one");
+            assertEquals(1L, withoutInclude);
+            assertEquals(withoutInclude, withInclude,
+                    "attaching the organization must not re-run the federated lookup per related record");
+        });
+    }
+
+    @Test
+    void listingWorkspacesDoesNotAddFederatedLookupsPerRecord() throws Exception {
+        withFederatedAdminBearer(federatedJwt -> {
+            long singleWorkspace = countFederatedLookups(
+                    "/api/v1/organization/" + SIMPLE_ORGANIZATION + "/workspace/" + SIMPLE_WORKSPACE,
+                    federatedJwt);
+            long allWorkspaces = countFederatedLookups(
+                    "/api/v1/organization/" + SIMPLE_ORGANIZATION + "/workspace",
+                    federatedJwt);
+
+            assertEquals(1L, singleWorkspace);
+            assertEquals(singleWorkspace, allWorkspaces,
+                    "listing every workspace must cost the same federated lookups as fetching one");
+        });
     }
 
     @Test
     void patRequestPerformsZeroFederatedLookups() {
         long lookups = countFederatedLookups(
-                "/api/v1/organization/" + SIMPLE_ORGANIZATION + "/workspace/" + SIMPLE_WORKSPACE);
+                "/api/v1/organization/" + SIMPLE_ORGANIZATION + "/workspace/" + SIMPLE_WORKSPACE,
+                generatePAT("TERRAKUBE_ADMIN"));
 
         assertEquals(0L, lookups,
                 "built-in Terrakube PAT tokens must short-circuit before querying the federated table");
     }
 
     @Test
-    void federatedRequestSharesSingleLookupAcrossAuthenticationAndAuthorization() throws Exception {
-        RSAKey rsaKey = new RSAKeyGenerator(2048).keyID("federated-test-key").generate();
-        String issuer = "http://localhost:" + wireMockServer.port() + "/oidc-" + UUID.randomUUID();
-        String audience = "terrakube-federated-e2e";
-        String issuerPath = issuer.substring(("http://localhost:" + wireMockServer.port()).length());
-
-        wireMockServer.stubFor(WireMock.get(WireMock.urlEqualTo(issuerPath + "/.well-known/openid-configuration"))
-                .willReturn(WireMock.aResponse()
-                        .withHeader("Content-Type", "application/json")
-                        .withBody("{\"issuer\":\"" + issuer + "\",\"jwks_uri\":\"" + issuer + "/jwks\"}")));
-        wireMockServer.stubFor(WireMock.get(WireMock.urlEqualTo(issuerPath + "/jwks"))
-                .willReturn(WireMock.aResponse()
-                        .withHeader("Content-Type", "application/json")
-                        .withBody(new JWKSet(rsaKey.toPublicJWK()).toString())));
-
-        UUID federatedId = seedFederatedWithClaims(
-                "TERRAKUBE_ADMIN", issuer, audience,
-                Map.of("repository", "acme/infra", "environment", "staging"));
+    void internalTokenRequestPerformsZeroFederatedLookups() {
+        Job runningJob = newRunningJob(SIMPLE_ORGANIZATION, SIMPLE_WORKSPACE);
         try {
-            SignedJWT jwt = new SignedJWT(
-                    new JWSHeader.Builder(JWSAlgorithm.RS256).keyID(rsaKey.getKeyID()).build(),
-                    new JWTClaimsSet.Builder()
-                            .issuer(issuer)
-                            .subject("repo:acme/infra:environment:staging")
-                            .audience(audience)
-                            .claim("repository", "acme/infra")
-                            .claim("environment", "staging")
-                            .issueTime(Date.from(Instant.now().minusSeconds(10)))
-                            .expirationTime(Date.from(Instant.now().plusSeconds(300)))
-                            .build());
-            jwt.sign(new RSASSASigner(rsaKey));
+            long lookups = countFederatedLookups(
+                    "/api/v1/organization/" + SIMPLE_ORGANIZATION + "/workspace/" + SIMPLE_WORKSPACE,
+                    generateExecutorToken(runningJob.getId()));
 
-            clearInvocations(federatedRepository);
-            given()
-                    .headers("Authorization", "Bearer " + jwt.serialize())
-                    .when()
-                    .get("/api/v1/organization/" + SIMPLE_ORGANIZATION + "/workspace?include=organization")
-                    .then()
-                    .statusCode(HttpStatus.OK.value());
+            assertEquals(0L, lookups,
+                    "built-in TerrakubeInternal tokens must short-circuit before querying the federated table");
+        } finally {
+            jobRepository.deleteById(runningJob.getId());
+        }
+    }
 
-            long lookups = mockingDetails(federatedRepository).getInvocations().stream()
-                    .filter(invocation -> "findAllByIssuerUrlAndAudience".equals(invocation.getMethod().getName()))
-                    .count();
+    @Test
+    void federatedRequestSharesSingleLookupAcrossAuthenticationAndAuthorization() throws Exception {
+        withFederatedAdminBearer(federatedJwt -> {
+            long lookups = countFederatedLookups(
+                    "/api/v1/organization/" + SIMPLE_ORGANIZATION + "/workspace?include=organization",
+                    federatedJwt);
             assertEquals(1L, lookups,
                     "authentication filter and Elide authorization must share a single request-scoped federated lookup");
-        } finally {
-            deleteFederatedWithClaims(federatedId);
-        }
+        });
     }
 
     @Test
@@ -175,11 +170,13 @@ class FederatedLookupTests extends ServerApplicationTests {
             statistics.clear();
             List<Federated> found;
             long statements;
+            long collectionFetches;
             try {
                 // Executes outside any transaction (spring.jpa.open-in-view=false): claims must be
                 // eagerly joined via @EntityGraph without triggering follow-up SELECTs or LazyInitializationException.
                 found = federatedRepository.findAllByIssuerUrlAndAudience(issuer, audience);
                 statements = statistics.getPrepareStatementCount();
+                collectionFetches = statistics.getCollectionFetchCount();
             } finally {
                 statistics.setStatisticsEnabled(false);
             }
@@ -196,6 +193,8 @@ class FederatedLookupTests extends ServerApplicationTests {
                     "zero-claim credential must still be returned so auth fails closed");
             assertEquals(1L, statements,
                     "findAllByIssuerUrlAndAudience must load Federated rows and all claims in one SQL statement");
+            assertEquals(0L, collectionFetches,
+                    "findAllByIssuerUrlAndAudience must not trigger secondary federated_claim collection fetches");
 
             // Verify Elide JSON:API and GraphQL still serialize lazy claims when requested.
             String pat = generatePAT("TERRAKUBE_ADMIN");
@@ -267,11 +266,53 @@ class FederatedLookupTests extends ServerApplicationTests {
         });
     }
 
-    private long countFederatedLookups(String path) {
+    @FunctionalInterface
+    private interface ThrowingConsumer<T> {
+        void accept(T value) throws Exception;
+    }
+
+    private void withFederatedAdminBearer(ThrowingConsumer<String> consumer) throws Exception {
+        RSAKey rsaKey = new RSAKeyGenerator(2048).keyID("federated-test-key-" + UUID.randomUUID()).generate();
+        String issuer = "http://localhost:" + wireMockServer.port() + "/oidc-" + UUID.randomUUID();
+        String audience = "terrakube-federated-e2e";
+        String issuerPath = issuer.substring(("http://localhost:" + wireMockServer.port()).length());
+
+        wireMockServer.stubFor(WireMock.get(WireMock.urlEqualTo(issuerPath + "/.well-known/openid-configuration"))
+                .willReturn(WireMock.aResponse()
+                        .withHeader("Content-Type", "application/json")
+                        .withBody("{\"issuer\":\"" + issuer + "\",\"jwks_uri\":\"" + issuer + "/jwks\"}")));
+        wireMockServer.stubFor(WireMock.get(WireMock.urlEqualTo(issuerPath + "/jwks"))
+                .willReturn(WireMock.aResponse()
+                        .withHeader("Content-Type", "application/json")
+                        .withBody(new JWKSet(rsaKey.toPublicJWK()).toString())));
+
+        UUID federatedId = seedFederatedWithClaims(
+                "TERRAKUBE_ADMIN", issuer, audience,
+                Map.of("repository", "acme/infra", "environment", "staging"));
+        try {
+            SignedJWT jwt = new SignedJWT(
+                    new JWSHeader.Builder(JWSAlgorithm.RS256).keyID(rsaKey.getKeyID()).build(),
+                    new JWTClaimsSet.Builder()
+                            .issuer(issuer)
+                            .subject("repo:acme/infra:environment:staging")
+                            .audience(audience)
+                            .claim("repository", "acme/infra")
+                            .claim("environment", "staging")
+                            .issueTime(Date.from(Instant.now().minusSeconds(10)))
+                            .expirationTime(Date.from(Instant.now().plusSeconds(300)))
+                            .build());
+            jwt.sign(new RSASSASigner(rsaKey));
+            consumer.accept(jwt.serialize());
+        } finally {
+            deleteFederatedWithClaims(federatedId);
+        }
+    }
+
+    private long countFederatedLookups(String path, String bearerToken) {
         clearInvocations(federatedRepository);
 
         given()
-                .headers("Authorization", "Bearer " + generatePAT("TERRAKUBE_ADMIN"))
+                .headers("Authorization", "Bearer " + bearerToken)
                 .when()
                 .get(path)
                 .then()

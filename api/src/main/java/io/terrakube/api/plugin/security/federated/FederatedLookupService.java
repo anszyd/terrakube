@@ -50,7 +50,8 @@ public class FederatedLookupService {
      */
     public List<Federated> findAllByIssuerUrlAndAudience(
             String issuerUrl, String audience, HttpServletRequest request) {
-        if (issuerUrl == null || issuerUrl.isEmpty() || FederatedTokenClaims.isBuiltInIssuer(issuerUrl)) {
+        if (issuerUrl == null || issuerUrl.isEmpty() || FederatedTokenClaims.isBuiltInIssuer(issuerUrl)
+                || audience == null || audience.isEmpty()) {
             return List.of();
         }
         return RequestScopedMemo.memoize(request, CACHE_ATTRIBUTE, Arrays.asList(issuerUrl, audience),
