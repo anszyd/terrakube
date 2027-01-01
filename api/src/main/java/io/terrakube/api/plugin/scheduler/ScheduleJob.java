@@ -164,13 +164,18 @@ public class ScheduleJob implements org.quartz.Job {
 
     @Override
     public void execute(JobExecutionContext jobExecutionContext) throws JobExecutionException {
-        int jobId = jobExecutionContext.getJobDetail().getJobDataMap().getInt(JOB_ID);
-        if (jobExecutionContext.getJobDetail().getJobDataMap().containsKey(ScheduleJobService.QUEUE_HEAD_WAKE)) {
+        org.quartz.JobDataMap dataMap = jobExecutionContext.getJobDetail().getJobDataMap();
+        int jobId = dataMap.getInt(JOB_ID);
+        boolean queueHeadWake = dataMap.containsKey(ScheduleJobService.QUEUE_HEAD_WAKE);
+        boolean statusChangeWake = Boolean.TRUE.equals(dataMap.getBooleanFromString("isTriggerFromStatusChange"))
+                && !queueHeadWake;
+        if (queueHeadWake) {
             // Before the lock: this run reads the queue as it is now, so a signal from here on must
             // be able to wake the job again, even if this run loses the lock to another worker.
             scheduleJobService.onQueueHeadWakeStarted(jobId);
         }
-        withExecutionLock(jobId, () -> {
+        AtomicBoolean restoreRecurringOnDefer = new AtomicBoolean(statusChangeWake);
+        boolean descheduled = withExecutionLock(jobId, () -> {
             // findById() (not getReferenceById()) issues a real SELECT immediately, so job -
             // along with workspace/organization/vcs, all plain @ManyToOne with no fetch override
             // and therefore JPA-default EAGER - is fully materialized here, in the one place this
@@ -186,9 +191,13 @@ public class ScheduleJob implements org.quartz.Job {
                 // refire forever, so remove it by id (the entity is gone; only the id is usable).
                 log.warn("Job {} no longer exists (deleted after scheduling, e.g. KEEP_JOB_HISTORY pruning); removing orphaned job context", jobId);
                 removeJobContext(jobId, jobExecutionContext);
+                restoreRecurringOnDefer.set(false);
                 return true;
             }
             Job job = existingJob.get();
+            if (job.getStatus() == JobStatus.waitingApproval || job.getStatus() == JobStatus.cancelled) {
+                restoreRecurringOnDefer.set(false);
+            }
 
             boolean shouldDeschedule;
             try {
@@ -208,14 +217,57 @@ public class ScheduleJob implements org.quartz.Job {
                 log.error("Job {} hit a lazy-loading error outside its expected transaction "
                         + "boundary, will retry: {}", jobId, e.getMessage(), e);
                 return false;
+            } catch (RuntimeException e) {
+                if (restoreRecurringOnDefer.get() && (job.getStatus() == null || !job.getStatus().isTerminal())) {
+                    ensureRecurringContextSafely(jobId);
+                }
+                throw e;
             }
 
             if (shouldDeschedule) {
+                restoreRecurringOnDefer.set(false);
                 redisTemplate.delete(String.valueOf(job.getId()));
                 removeJobContext(job.getId(), jobExecutionContext);
+                if (job.getStatus() == JobStatus.waitingApproval) {
+                    advanceIfExitedWaitingApproval(job.getId());
+                }
+            } else if (job.getStatus() != null && job.getStatus().isTerminal() && job.getWorkspace() != null) {
+                // restoreTerminalRetry(job) already re-armed the recurring trigger inside doRunExecution.
+                restoreRecurringOnDefer.set(false);
             }
             return shouldDeschedule;
         });
+        if (!descheduled && restoreRecurringOnDefer.get()) {
+            ensureRecurringContextSafely(jobId);
+        }
+    }
+
+    private void advanceIfExitedWaitingApproval(int jobId) {
+        Job latest = jobRepository.findById(jobId).orElse(null);
+        if (latest == null || latest.getStatus() == JobStatus.waitingApproval
+                || latest.getStatus() == JobStatus.cancelled) {
+            return;
+        }
+        log.info("Job {} moved from waitingApproval to {} before trigger removal completed; continuing execution",
+                jobId, latest.getStatus());
+        boolean completedLatest = false;
+        try {
+            completedLatest = doRunExecution(latest);
+        } catch (LazyInitializationException e) {
+            log.error("Job {} hit a lazy-loading error advancing from waitingApproval: {}",
+                    jobId, e.getMessage(), e);
+        }
+        if (!completedLatest && (latest.getStatus() == null || !latest.getStatus().isTerminal())) {
+            ensureRecurringContextSafely(jobId);
+        }
+    }
+
+    private void ensureRecurringContextSafely(int jobId) {
+        try {
+            scheduleJobService.ensureRecurringContext(jobId);
+        } catch (RuntimeException e) {
+            log.warn("Could not restore recurring Quartz context for job {}: {}", jobId, e.getMessage());
+        }
     }
 
     // Testing entry point: exercises doRunExecution's business logic directly against mocks, so
@@ -270,11 +322,10 @@ public class ScheduleJob implements org.quartz.Job {
         return complete;
     }
 
-    // A status-change trigger is consumed even when a lease or database failure
+    // A status-change trigger is consumed even when a lease, workspace lock, or database failure
     // defers terminal processing. Reconciliation only recreates nonterminal jobs.
     private void restoreTerminalRetry(Job job) {
-        if (job.getStatus() != null && job.getStatus().isTerminal()
-                && job.getWorkspace() != null && usesPullAgent(job)) {
+        if (job.getStatus() != null && job.getStatus().isTerminal() && job.getWorkspace() != null) {
             scheduleJobService.ensureTerminalRetry(job);
         }
     }
@@ -322,6 +373,18 @@ public class ScheduleJob implements org.quartz.Job {
             return true;
         }
 
+        if (job.getStatus() == JobStatus.waitingApproval) {
+            // A job waiting for human approval is woken by JobManageHook/RemoteTfeService on
+            // approval or rejection, or closed by InactiveJobs if a timeout is configured.
+            // Deschedule any stray recurring trigger before pull/lock/queue checks so it never
+            // keeps polling every 30s.
+            if (refreshWorkspace && !job.getWorkspace().isLocked()) {
+                updateWorkspaceStatus(job);
+            }
+            log.debug("Job {} is waiting for approval; descheduling recurring trigger", jobId);
+            return true;
+        }
+
         if (pull != null && pull.holds(job.getWorkspace().getId().toString())) return false;
 
         // The apply job created for a "terrakube apply" PR comment locks the workspace itself
@@ -329,11 +392,6 @@ public class ScheduleJob implements org.quartz.Job {
         // isOwnPrApplyLock() exempting that same job, this guard would block it from ever progressing,
         // so the workspace would stay locked forever since only postPrCommentIfNeeded() unlocks it.
         if (job.getWorkspace().isLocked() && !isOwnPrApplyLock(job)) {
-            if (job.getStatus() == JobStatus.waitingApproval) {
-                log.debug("Job {} is waiting for approval on locked workspace {}; descheduling recurring trigger",
-                        jobId, job.getWorkspace().getName());
-                return true;
-            }
             // debug, not warn: this repeats every 30s per job for as long as the lock is held and the job
             // no longer holds up the FIFO queue; terrakube.scheduler.executor.queue.locked.skipped counts it.
             log.debug("Job {}, Workspace {} is locked. It must be unlocked before Terrakube can execute it.", jobId,

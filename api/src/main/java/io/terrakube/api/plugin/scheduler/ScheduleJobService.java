@@ -102,17 +102,23 @@ public class ScheduleJobService {
         scheduler.triggerJob(new JobKey(PREFIX_JOB_CONTEXT + job.getId()));
     }
 
-    // A status-change wake is one-shot and reconciliation excludes terminal jobs.
-    // Restore only the periodic trigger, without immediately firing a second wake.
+    // A status-change wake is one-shot. When execution is deferred or contended (or for a terminal
+    // job excluded from reconciliation), restore only the periodic trigger without firing immediately.
     public void ensureTerminalRetry(Job job) {
+        ensureRecurringContext(job.getId());
+    }
+
+    public void ensureRecurringContext(int jobId) {
         try {
-            if (!scheduler.checkExists(new JobKey(PREFIX_JOB_CONTEXT + job.getId()))) {
+            if (!scheduler.checkExists(new JobKey(PREFIX_JOB_CONTEXT + jobId))) {
+                Job job = new Job();
+                job.setId(jobId);
                 scheduleRecurring(job);
             }
         } catch (org.quartz.ObjectAlreadyExistsException concurrent) {
-            log.debug("Recurring context for terminal job {} already restored", job.getId(), concurrent);
+            log.debug("Recurring context for job {} already restored", jobId, concurrent);
         } catch (SchedulerException failure) {
-            throw new IllegalStateException("Could not schedule terminal retry for job " + job.getId(), failure);
+            throw new IllegalStateException("Could not schedule recurring retry for job " + jobId, failure);
         }
     }
 
