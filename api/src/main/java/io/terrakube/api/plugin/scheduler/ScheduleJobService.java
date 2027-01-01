@@ -378,16 +378,6 @@ public class ScheduleJobService {
         }
     }
 
-    /**
-     * Removes only the recurring Quartz trigger for a job without cancelling its pending steps.
-     * Used when a job pauses in {@link JobStatus#waitingApproval} and will be woken on approval,
-     * rejection, cancellation, or approval timeout rather than polled every 30 seconds.
-     */
-    public void deleteJobContextTrigger(int jobId) throws SchedulerException {
-        log.info("Removing Quartz trigger for Job Context {}", jobId);
-        scheduler.deleteJob(new JobKey(PREFIX_JOB_CONTEXT + jobId));
-    }
-
     @Transactional
     public void deleteJobContext(int jobId) throws ParseException, SchedulerException {
         log.info("Delete Job Context {}", jobId);

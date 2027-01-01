@@ -30,6 +30,7 @@ import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
 @ExtendWith(MockitoExtension.class)
@@ -231,7 +232,7 @@ class JobManageHookTest {
     }
 
     @Test
-    void updateToWaitingApprovalRemovesTriggerWithoutCancellingStepsOrSchedulingNow() throws Exception {
+    void updateToWaitingApprovalSkipsSchedulingAndLeavesTriggerDeletionToScheduler() throws Exception {
         UUID workspaceId = UUID.randomUUID();
         Workspace workspace = new Workspace();
         workspace.setId(workspaceId);
@@ -250,9 +251,7 @@ class JobManageHookTest {
         JobManageHook hook = new JobManageHook(scheduleJobService, new WorkspaceJobStatusService(jobRepository, workspaceRepository), jobStatusPublisher, addressRepository);
         hook.execute(LifeCycleHookBinding.Operation.UPDATE, LifeCycleHookBinding.TransactionPhase.POSTCOMMIT, job, null, Optional.empty());
 
-        verify(scheduleJobService).deleteJobContextTrigger(48);
-        verify(scheduleJobService, never()).deleteJobContext(any(Integer.class));
-        verify(scheduleJobService, never()).createJobContextNow(any());
+        verifyNoInteractions(scheduleJobService);
         verify(jobStatusPublisher).publish(new JobStatusEvent(48, workspaceId.toString(), "waitingApproval"), organizationId.toString());
     }
 
@@ -277,7 +276,6 @@ class JobManageHookTest {
         hook.execute(LifeCycleHookBinding.Operation.UPDATE, LifeCycleHookBinding.TransactionPhase.POSTCOMMIT, job, null, Optional.empty());
 
         verify(scheduleJobService).createJobContextNow(job);
-        verify(scheduleJobService, never()).deleteJobContextTrigger(any(Integer.class));
         verify(jobStatusPublisher).publish(new JobStatusEvent(49, workspaceId.toString(), "approved"), organizationId.toString());
     }
 }

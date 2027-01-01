@@ -82,6 +82,7 @@ class JobReconciliationSweepTest {
         // Default: jobs have no steps, so the zero-pending reconciliation pass is a no-op unless a
         // test says otherwise (existing trigger/heartbeat tests are unaffected by this feature).
         lenient().doReturn(List.of()).when(stepRepository).findByJobId(anyInt());
+        lenient().doReturn(List.of()).when(jobRepository).findRejectedJobIdsWithIncompleteSteps();
         lenient().doReturn(List.of()).when(workspaceRepository).findWithStaleActiveJobStatus(any(), any());
         lenient().doReturn(true).when(valueOperations).setIfAbsent(any(), any(), any(java.time.Duration.class));
         lenient().doReturn(true).when(redisTemplate).delete(anyString());
@@ -736,5 +737,45 @@ class JobReconciliationSweepTest {
         subject().execute(null);
 
         verify(scheduleJobService, times(1)).createJobContext(approved);
+    }
+
+    @Test
+    void restoresRecurringContextForRejectedJobWithPendingStepAndNoTrigger() throws Exception {
+        doReturn(List.of()).when(jobRepository)
+                .findAllByStatusInOrderByIdAsc(JobReconciliationSweep.ACTIVE_STATUSES);
+        doReturn(List.of(70)).when(jobRepository).findRejectedJobIdsWithIncompleteSteps();
+        doReturn(List.of(step(JobStatus.completed), step(JobStatus.pending))).when(stepRepository).findByJobId(70);
+        doReturn(false).when(scheduler).checkExists(new JobKey("TerrakubeV2_Job_70"));
+        doNothing().when(scheduleJobService).ensureRecurringContext(70);
+
+        subject().execute(null);
+
+        verify(scheduleJobService, times(1)).ensureRecurringContext(70);
+    }
+
+    @Test
+    void doesNotRestoreRecurringContextForRejectedJobWithOnlyTerminalSteps() throws Exception {
+        doReturn(List.of()).when(jobRepository)
+                .findAllByStatusInOrderByIdAsc(JobReconciliationSweep.ACTIVE_STATUSES);
+        doReturn(List.of(71)).when(jobRepository).findRejectedJobIdsWithIncompleteSteps();
+        doReturn(List.of(step(JobStatus.rejected), step(JobStatus.notExecuted))).when(stepRepository).findByJobId(71);
+
+        subject().execute(null);
+
+        verify(scheduler, never()).checkExists(any(JobKey.class));
+        verify(scheduleJobService, never()).ensureRecurringContext(anyInt());
+    }
+
+    @Test
+    void doesNotRestoreRecurringContextForRejectedJobWhenTriggerAlreadyExists() throws Exception {
+        doReturn(List.of()).when(jobRepository)
+                .findAllByStatusInOrderByIdAsc(JobReconciliationSweep.ACTIVE_STATUSES);
+        doReturn(List.of(72)).when(jobRepository).findRejectedJobIdsWithIncompleteSteps();
+        doReturn(List.of(step(JobStatus.pending))).when(stepRepository).findByJobId(72);
+        doReturn(true).when(scheduler).checkExists(new JobKey("TerrakubeV2_Job_72"));
+
+        subject().execute(null);
+
+        verify(scheduleJobService, never()).ensureRecurringContext(anyInt());
     }
 }

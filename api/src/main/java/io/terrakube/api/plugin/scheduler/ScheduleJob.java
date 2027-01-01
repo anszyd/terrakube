@@ -174,33 +174,31 @@ public class ScheduleJob implements org.quartz.Job {
             // be able to wake the job again, even if this run loses the lock to another worker.
             scheduleJobService.onQueueHeadWakeStarted(jobId);
         }
-        AtomicBoolean restoreRecurringOnDefer = new AtomicBoolean(statusChangeWake);
-        boolean descheduled = withExecutionLock(jobId, () -> {
-            // findById() (not getReferenceById()) issues a real SELECT immediately, so job -
-            // along with workspace/organization/vcs, all plain @ManyToOne with no fetch override
-            // and therefore JPA-default EAGER - is fully materialized here, in the one place this
-            // method still needs an open Hibernate session. Everything doRunExecution reads off
-            // job afterwards is safe even once this repository call's own transaction has closed.
-            // An empty result is not an error here - see below.
-            Optional<Job> existingJob = jobRepository.findById(jobId);
-            if (existingJob.isEmpty()) {
-                // The Job row no longer exists - deleted (or soft-deleted, which the entity's
-                // @SQLRestriction makes equally invisible) after this trigger was scheduled,
-                // typically by KEEP_JOB_HISTORY pruning racing this job's own terminal-status
-                // cleanup tick under load. The trigger can never succeed and would otherwise
-                // refire forever, so remove it by id (the entity is gone; only the id is usable).
-                log.warn("Job {} no longer exists (deleted after scheduling, e.g. KEEP_JOB_HISTORY pruning); removing orphaned job context", jobId);
-                removeJobContext(jobId, jobExecutionContext);
-                restoreRecurringOnDefer.set(false);
-                return true;
-            }
-            Job job = existingJob.get();
-            if (job.getStatus() == JobStatus.waitingApproval || job.getStatus() == JobStatus.cancelled) {
-                restoreRecurringOnDefer.set(false);
-            }
-
-            boolean shouldDeschedule;
+        AtomicBoolean lockAcquired = new AtomicBoolean(false);
+        withExecutionLock(jobId, () -> {
+            lockAcquired.set(true);
+            Job job = null;
+            boolean shouldDeschedule = false;
             try {
+                // findById() (not getReferenceById()) issues a real SELECT immediately, so job -
+                // along with workspace/organization/vcs, all plain @ManyToOne with no fetch override
+                // and therefore JPA-default EAGER - is fully materialized here, in the one place this
+                // method still needs an open Hibernate session. Everything doRunExecution reads off
+                // job afterwards is safe even once this repository call's own transaction has closed.
+                // An empty result is not an error here - see below.
+                Optional<Job> existingJob = jobRepository.findById(jobId);
+                if (existingJob.isEmpty()) {
+                    // The Job row no longer exists - deleted (or soft-deleted, which the entity's
+                    // @SQLRestriction makes equally invisible) after this trigger was scheduled,
+                    // typically by KEEP_JOB_HISTORY pruning racing this job's own terminal-status
+                    // cleanup tick under load. The trigger can never succeed and would otherwise
+                    // refire forever, so remove it by id (the entity is gone; only the id is usable).
+                    log.warn("Job {} no longer exists (deleted after scheduling, e.g. KEEP_JOB_HISTORY pruning); removing orphaned job context", jobId);
+                    removeJobContext(jobId, jobExecutionContext);
+                    shouldDeschedule = true;
+                    return true;
+                }
+                job = existingJob.get();
                 // No transaction wraps this call - see the execution lock comment above and
                 // this class's top-of-file comment for why that's safe for the execution lock's
                 // invariant. Repository writes doRunExecution (or something it calls) makes now
@@ -217,32 +215,29 @@ public class ScheduleJob implements org.quartz.Job {
                 log.error("Job {} hit a lazy-loading error outside its expected transaction "
                         + "boundary, will retry: {}", jobId, e.getMessage(), e);
                 return false;
-            } catch (RuntimeException e) {
-                if (restoreRecurringOnDefer.get() && (job.getStatus() == null || !job.getStatus().isTerminal())) {
+            } finally {
+                if (statusChangeWake && !shouldDeschedule && (job == null || needsRecurringTrigger(job))) {
                     ensureRecurringContextSafely(jobId);
                 }
-                throw e;
             }
 
             if (shouldDeschedule) {
-                restoreRecurringOnDefer.set(false);
                 redisTemplate.delete(String.valueOf(job.getId()));
                 removeJobContext(job.getId(), jobExecutionContext);
                 if (job.getStatus() == JobStatus.waitingApproval) {
                     advanceIfExitedWaitingApproval(job.getId());
                 }
-            } else if (job.getStatus() != null && job.getStatus().isTerminal() && job.getWorkspace() != null) {
-                // restoreTerminalRetry(job) already re-armed the recurring trigger inside doRunExecution.
-                restoreRecurringOnDefer.set(false);
             }
             return shouldDeschedule;
         });
-        if (!descheduled && restoreRecurringOnDefer.get()) {
+        if (!lockAcquired.get() && statusChangeWake) {
             ensureRecurringContextSafely(jobId);
         }
     }
 
     private void advanceIfExitedWaitingApproval(int jobId) {
+        // Reload via the same repository method as execute() so eager associations
+        // (workspace/organization/vcs) are materialized before doRunExecution runs.
         Job latest = jobRepository.findById(jobId).orElse(null);
         if (latest == null || latest.getStatus() == JobStatus.waitingApproval
                 || latest.getStatus() == JobStatus.cancelled) {
@@ -256,10 +251,22 @@ public class ScheduleJob implements org.quartz.Job {
         } catch (LazyInitializationException e) {
             log.error("Job {} hit a lazy-loading error advancing from waitingApproval: {}",
                     jobId, e.getMessage(), e);
+        } finally {
+            if (!completedLatest && needsRecurringTrigger(latest)) {
+                ensureRecurringContextSafely(jobId);
+            }
         }
-        if (!completedLatest && (latest.getStatus() == null || !latest.getStatus().isTerminal())) {
-            ensureRecurringContextSafely(jobId);
+    }
+
+    private static boolean needsRecurringTrigger(Job job) {
+        JobStatus status = job.getStatus();
+        if (status == null) {
+            return true;
         }
+        if (status == JobStatus.waitingApproval || status == JobStatus.cancelled) {
+            return false;
+        }
+        return !status.isTerminal() || status == JobStatus.rejected;
     }
 
     private void ensureRecurringContextSafely(int jobId) {
@@ -442,13 +449,6 @@ public class ScheduleJob implements org.quartz.Job {
                     break;
                 case running:
                     log.info("Job {} running", job.getId());
-                    break;
-                case waitingApproval:
-                    // A job waiting for human approval is woken by JobManageHook/RemoteTfeService on
-                    // approval or rejection, or closed by InactiveJobs if a timeout is configured.
-                    // Deschedule any stray recurring trigger so it does not poll every 30s indefinitely.
-                    log.debug("Job {} is waiting for approval; descheduling recurring trigger", job.getId());
-                    deschedule = true;
                     break;
                 case completed:
                     deschedule = true;
