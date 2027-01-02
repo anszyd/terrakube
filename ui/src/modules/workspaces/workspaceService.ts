@@ -345,6 +345,48 @@ function failedPage(response: ApiResponse<unknown>): ApiResponse<WorkspacePageRe
   };
 }
 
+function buildFacetParams(request: WorkspacePageRequest): Record<string, string | boolean | string[]> {
+  const params: Record<string, string | boolean | string[]> = {};
+  if (request.projectId) params.projectId = request.projectId;
+  const search = request.search?.trim();
+  if (search) params.search = search;
+  if (request.status && request.status !== "All") params.status = request.status;
+  if (request.policyStatus && request.policyStatus !== "All") params.policyStatus = request.policyStatus;
+  if (request.drift) params.drift = true;
+  if (request.driftStatus && request.driftStatus !== "All") params.driftStatus = request.driftStatus;
+  if (request.sort === "cost_desc" || request.sort === "cost_asc") params.pricedOnly = true;
+  if (request.tagFilters && request.tagFilters.length > 0) {
+    params.tag = request.tagFilters.map(({ tagId, value }) => (value ? `${tagId}=${value}` : tagId));
+  }
+  return params;
+}
+
+async function getWorkspaceFacets(request: WorkspacePageRequest): Promise<{
+  loaded: boolean;
+  statusCounts: Record<string, number>;
+  policyCounts: Record<string, number>;
+  driftCounts: Record<string, number>;
+}> {
+  try {
+    const response = await axiosAuxiliary.get<{
+      statusCounts?: Record<string, number>;
+      policyCounts?: Record<string, number>;
+      driftCounts?: Record<string, number>;
+    }>(apiUrl(`/workspaces/v1/organization/${request.organizationId}/facets`), {
+      params: buildFacetParams(request),
+      auxClass: "workspace-facets",
+    });
+    return {
+      loaded: true,
+      statusCounts: response.data?.statusCounts ?? {},
+      policyCounts: response.data?.policyCounts ?? {},
+      driftCounts: response.data?.driftCounts ?? {},
+    };
+  } catch {
+    return { loaded: false, statusCounts: {}, policyCounts: {}, driftCounts: {} };
+  }
+}
+
 async function listWorkspacePage(
   request: WorkspacePageRequest,
   includeStatusCounts = true
@@ -354,37 +396,6 @@ async function listWorkspacePage(
     return failedPage(failed);
   }
   const filter = workspaceFilter(request, {}, tagExpression);
-  // Facet counts: each dimension is counted with every other filter applied, but its own filter varied.
-  const countFilters: Record<string, string | undefined> = includeStatusCounts
-    ? {
-        statusAll: workspaceFilter(request, { status: "All" }, tagExpression),
-        ...Object.fromEntries(
-          STATUS_COUNT_KEYS.map((key) => [`status_${key}`, workspaceFilter(request, { status: key }, tagExpression)])
-        ),
-        // Only for a list that offers the drift filter (it passes `drift`): how many are drifted among the workspaces
-        // the other filters leave, so the pill can show its number. Other lists do not pay for the extra count.
-        ...(request.drift !== undefined ? { drifted: workspaceFilter(request, { drift: true }, tagExpression) } : {}),
-        policyAll: workspaceFilter(request, { policyStatus: "All" }, tagExpression),
-        ...Object.fromEntries(
-          POLICY_COUNT_KEYS.map((key) => [
-            `policy_${key}`,
-            workspaceFilter(request, { policyStatus: key }, tagExpression),
-          ])
-        ),
-        ...(request.driftStatus !== undefined
-          ? {
-              driftAll: workspaceFilter(request, { driftStatus: "All" }, tagExpression),
-              ...Object.fromEntries(
-                DRIFT_COUNT_KEYS.map((key) => [
-                  `drift_${key}`,
-                  workspaceFilter(request, { driftStatus: key }, tagExpression),
-                ])
-              ),
-            }
-          : {}),
-      }
-    : {};
-  const countAliases = Object.keys(countFilters);
   const body = {
     query: `query WorkspacePage(
       $organizationIds: [String]
@@ -392,10 +403,6 @@ async function listWorkspacePage(
       $after: StringOrInt
       ${filter ? "$filter: String" : ""}
       $sort: String
-      ${countAliases
-        .filter((alias) => countFilters[alias])
-        .map((alias) => `$${alias}: String`)
-        .join("\n      ")}
     ) {
       organization(ids: $organizationIds) {
         edges {
@@ -431,12 +438,6 @@ async function listWorkspacePage(
               }
               pageInfo { endCursor hasNextPage totalRecords }
             }
-            ${countAliases
-              .map(
-                (alias) =>
-                  `${alias}: workspace(first: "1"${countFilters[alias] ? `, filter: $${alias}` : ""}) { pageInfo { totalRecords } }`
-              )
-              .join("\n            ")}
           }
         }
       }
@@ -447,14 +448,23 @@ async function listWorkspacePage(
       after: String(request.after),
       filter,
       sort: workspaceSortMap[request.sort],
-      ...countFilters,
     },
   };
 
-  const response = await apiPost<typeof body, any>("/graphql/api/v1", body, {
-    dataWrapped: true,
-    contentType: "application/json",
-  });
+  const [response, facets] = await Promise.all([
+    apiPost<typeof body, any>("/graphql/api/v1", body, {
+      dataWrapped: true,
+      contentType: "application/json",
+    }),
+    includeStatusCounts
+      ? getWorkspaceFacets(request)
+      : Promise.resolve<{
+          loaded: boolean;
+          statusCounts: Record<string, number>;
+          policyCounts: Record<string, number>;
+          driftCounts: Record<string, number>;
+        }>({ loaded: false, statusCounts: {}, policyCounts: {}, driftCounts: {} }),
+  ]);
 
   if (response.isError) {
     return failedPage(response);
@@ -489,7 +499,28 @@ async function listWorkspacePage(
     projectId: node.project?.edges?.[0]?.node?.id,
     projectName: node.project?.edges?.[0]?.node?.name,
   }));
-  const count = (alias: string) => organization?.[alias]?.pageInfo?.totalRecords ?? 0;
+
+  const facetsLoaded = includeStatusCounts ? facets.loaded : true;
+  const fallbackAll = page.pageInfo?.totalRecords ?? 0;
+  const statusCounts: Record<string, number> = includeStatusCounts
+    ? {
+        All: facets.loaded ? (facets.statusCounts.All ?? 0) : fallbackAll,
+        ...Object.fromEntries(STATUS_COUNT_KEYS.map((key) => [key, facets.statusCounts[key] ?? 0])),
+        ...(request.drift !== undefined
+          ? { drifted: facets.statusCounts.drifted ?? facets.driftCounts.drifted ?? 0 }
+          : {}),
+      }
+    : {
+        All: 0,
+        ...Object.fromEntries(STATUS_COUNT_KEYS.map((key) => [key, 0])),
+        ...(request.drift !== undefined ? { drifted: 0 } : {}),
+      };
+  const policyCounts: Record<string, number> = {
+    All: includeStatusCounts ? (facets.loaded ? (facets.policyCounts.All ?? 0) : fallbackAll) : 0,
+    ...Object.fromEntries(
+      POLICY_COUNT_KEYS.map((key) => [key, includeStatusCounts ? (facets.policyCounts[key] ?? 0) : 0])
+    ),
+  };
 
   return {
     isError: false,
@@ -498,20 +529,16 @@ async function listWorkspacePage(
       organizationName: organization?.name ?? "",
       workspaces,
       pageInfo: page.pageInfo,
-      statusCounts: {
-        All: count("statusAll"),
-        ...Object.fromEntries(STATUS_COUNT_KEYS.map((key) => [key, count(`status_${key}`)])),
-        ...(request.drift !== undefined ? { drifted: count("drifted") } : {}),
-      },
-      policyCounts: {
-        All: count("policyAll"),
-        ...Object.fromEntries(POLICY_COUNT_KEYS.map((key) => [key, count(`policy_${key}`)])),
-      },
+      statusCounts,
+      policyCounts,
+      facetsLoaded,
       ...(request.driftStatus !== undefined
         ? {
             driftCounts: {
-              All: count("driftAll"),
-              ...Object.fromEntries(DRIFT_COUNT_KEYS.map((key) => [key, count(`drift_${key}`)])),
+              All: includeStatusCounts ? (facets.loaded ? (facets.driftCounts.All ?? 0) : fallbackAll) : 0,
+              ...Object.fromEntries(
+                DRIFT_COUNT_KEYS.map((key) => [key, includeStatusCounts ? (facets.driftCounts[key] ?? 0) : 0])
+              ),
             },
           }
         : {}),

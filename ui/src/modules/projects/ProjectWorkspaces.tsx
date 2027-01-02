@@ -298,7 +298,9 @@ export default function ProjectWorkspaces({
         setStatusCounts(statuses);
         setPolicyCounts(policies);
         setDriftCounts(drifts);
-        loadedCountsKey.current = countsKey;
+        if (response.data.facetsLoaded !== false) {
+          loadedCountsKey.current = countsKey;
+        }
       }
       // Ticked rows stay selected only while they are still on the page, unless every match was selected on purpose.
       if (scopeRef.current === "page") {

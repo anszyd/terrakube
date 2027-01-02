@@ -72,6 +72,7 @@ routes:
       - /policy/v1
       - /drift/v1
       - /cost/v1
+      - /workspaces/v1
       - /importer
       - /admin/v1
       - /migrate/v1
