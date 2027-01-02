@@ -490,7 +490,7 @@ describe("VCS providers", () => {
       )
     );
     expect(get).toHaveBeenCalledWith(
-      "organization/org-1/workspace?filter[workspace]=vcs.id==v1&page[size]=1&page[totals]&fields[workspace]=name"
+      'organization/org-1/workspace?filter[workspace]=vcs.id=="v1"&page[size]=1&page[totals]&fields[workspace]=name'
     );
     expect(axiosInstance.delete).not.toHaveBeenCalled();
   });
@@ -522,7 +522,7 @@ describe("VCS provider delete", () => {
             ? [{ id: "m1" }, { id: "m2" }]
             : url.includes("filter[policy_set]=vcs.id==v1")
               ? [{ id: "p1" }]
-              : url.includes("filter[workspace]=vcs.id==v1")
+              : url.includes('filter[workspace]=vcs.id=="v1"')
                 ? []
                 : [{ id: "v1", attributes: { name: "corp-github", vcsType: "GITHUB", connectionType: "STANDALONE" } }],
         },
@@ -547,7 +547,7 @@ describe("VCS provider delete", () => {
     const errorSpy = jest.spyOn(message, "error");
     get.mockImplementation((url: string) =>
       Promise.resolve({
-        data: url.includes("filter[workspace]=vcs.id==v1")
+        data: url.includes('filter[workspace]=vcs.id=="v1"')
           ? { data: [], meta: { page: { totalRecords: 0 } } }
           : url.includes("filter[")
             ? { data: [] }

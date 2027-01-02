@@ -1,9 +1,9 @@
 package io.terrakube.api;
 
 import io.restassured.response.Response;
-import io.terrakube.api.repository.VcsRepository;
 import io.terrakube.api.rs.ExecutionMode;
 import io.terrakube.api.rs.Organization;
+import io.terrakube.api.rs.team.Team;
 import io.terrakube.api.rs.vcs.Vcs;
 import io.terrakube.api.rs.vcs.VcsStatus;
 import io.terrakube.api.rs.vcs.VcsType;
@@ -29,19 +29,24 @@ import static org.assertj.core.api.Assertions.assertThat;
 class WorkspaceVcsIndexTests extends ServerApplicationTests {
 
     @Autowired private DataSource dataSource;
-    @Autowired private VcsRepository vcsRepository;
     @Autowired private JdbcTemplate jdbcTemplate;
 
     private final List<UUID> wsIds = new ArrayList<>();
     private final List<UUID> vcsIds = new ArrayList<>();
+    private final List<UUID> teamIds = new ArrayList<>();
     private Organization org;
 
     @AfterEach
     void cleanup() {
         wsIds.forEach(id -> jdbcTemplate.update("DELETE FROM workspace WHERE id = ?", id.toString()));
+        wsIds.clear();
         vcsIds.forEach(vcsRepository::deleteById);
+        vcsIds.clear();
+        teamIds.forEach(teamRepository::deleteById);
+        teamIds.clear();
         if (org != null && org.getId() != null) {
             organizationRepository.deleteById(org.getId());
+            org = null;
         }
     }
 
@@ -78,43 +83,70 @@ class WorkspaceVcsIndexTests extends ServerApplicationTests {
         org.setExecutionMode(ExecutionMode.remote);
         org = organizationRepository.saveAndFlush(org);
 
+        String orgTeamName = "VCS_ORG_ADMIN_" + s;
+        createOrgTeam(orgTeamName);
+
         Vcs used = createVcs("used-" + s);
         Vcs unused = createVcs("unused-" + s);
         for (int i = 0; i < 3; i++) {
-            Workspace w = new Workspace();
-            w.setName("ws-" + i + "-" + s);
-            w.setSource("https://github.com/example/repo.git");
-            w.setBranch("main");
-            w.setTerraformVersion("1.9.0");
-            w.setOrganization(org);
-            w.setVcs(used);
-            wsIds.add(workspaceRepository.saveAndFlush(w).getId());
+            createWorkspace("ws-" + i + "-" + s, used, false);
         }
+        // Soft-deleted workspace referencing the same VCS must be excluded from totalRecords.
+        createWorkspace("ws-deleted-" + s, used, true);
 
-        String adminPat = generatePAT("TERRAKUBE_ADMIN");
+        // Verify both superuser and non-superuser org team (evaluated via WorkspaceReadFilter).
+        assertVcsWorkspaceCount(generatePAT("TERRAKUBE_ADMIN"), used, 3, 1);
+        assertVcsWorkspaceCount(generatePAT("TERRAKUBE_ADMIN"), unused, 0, 0);
+
+        String teamPat = generatePAT(orgTeamName);
+        assertVcsWorkspaceCount(teamPat, used, 3, 1);
+        assertVcsWorkspaceCount(teamPat, unused, 0, 0);
+    }
+
+    private void assertVcsWorkspaceCount(String pat, Vcs vcs, int expectedTotal, int expectedPageSize) {
         Response resp = given()
-                .header("Authorization", "Bearer " + adminPat)
-                .queryParam("filter[workspace]", "vcs.id==" + used.getId())
+                .header("Authorization", "Bearer " + pat)
+                .queryParam("filter[workspace]", "vcs.id==\"" + vcs.getId() + "\"")
                 .queryParam("page[size]", "1")
                 .queryParam("page[totals]", "")
                 .queryParam("fields[workspace]", "name")
                 .when()
                 .get("/api/v1/organization/" + org.getId() + "/workspace");
         resp.then().statusCode(HttpStatus.OK.value());
-        assertThat(resp.jsonPath().getList("data")).hasSize(1);
-        assertThat(resp.jsonPath().getInt("meta.page.totalRecords")).isEqualTo(3);
+        assertThat(resp.jsonPath().getList("data")).hasSize(expectedPageSize);
+        assertThat(resp.jsonPath().getInt("meta.page.totalRecords")).isEqualTo(expectedTotal);
+    }
 
-        Response emptyResp = given()
-                .header("Authorization", "Bearer " + adminPat)
-                .queryParam("filter[workspace]", "vcs.id==" + unused.getId())
-                .queryParam("page[size]", "1")
-                .queryParam("page[totals]", "")
-                .queryParam("fields[workspace]", "name")
-                .when()
-                .get("/api/v1/organization/" + org.getId() + "/workspace");
-        emptyResp.then().statusCode(HttpStatus.OK.value());
-        assertThat(emptyResp.jsonPath().getList("data")).isEmpty();
-        assertThat(emptyResp.jsonPath().getInt("meta.page.totalRecords")).isZero();
+    private void createOrgTeam(String name) {
+        Team team = new Team();
+        team.setOrganization(org);
+        team.setName(name);
+        team.setRole("admin");
+        team.setManageState(true);
+        team.setManageCollection(true);
+        team.setManageJob(true);
+        team.setManageWorkspace(true);
+        team.setManageModule(true);
+        team.setManageProvider(true);
+        team.setManageVcs(true);
+        team.setManageTemplate(true);
+        team.setManagePolicies(true);
+        team.setPlanJob(true);
+        team.setApproveJob(true);
+        team.setDestroyJob(true);
+        teamIds.add(teamRepository.saveAndFlush(team).getId());
+    }
+
+    private void createWorkspace(String name, Vcs vcs, boolean deleted) {
+        Workspace w = new Workspace();
+        w.setName(name);
+        w.setSource("https://github.com/example/repo.git");
+        w.setBranch("main");
+        w.setTerraformVersion("1.9.0");
+        w.setOrganization(org);
+        w.setVcs(vcs);
+        w.setDeleted(deleted);
+        wsIds.add(workspaceRepository.saveAndFlush(w).getId());
     }
 
     private Vcs createVcs(String name) {
