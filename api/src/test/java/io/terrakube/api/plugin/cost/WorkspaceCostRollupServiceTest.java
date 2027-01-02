@@ -4,6 +4,7 @@ import io.terrakube.api.plugin.security.groups.GroupService;
 import io.terrakube.api.plugin.security.rbac.RbacService;
 import io.terrakube.api.plugin.security.token.InternalTokenClassifier;
 import io.terrakube.api.plugin.security.user.AuthenticatedUser;
+import io.terrakube.api.plugin.workspace.WorkspaceRollupAccessService;
 import io.terrakube.api.repository.OrganizationRepository;
 import io.terrakube.api.repository.ProjectRepository;
 import io.terrakube.api.repository.TeamRepository;
@@ -59,15 +60,15 @@ class WorkspaceCostRollupServiceTest {
         groupService = mock(GroupService.class);
         rbacService = mock(RbacService.class);
 
-        service = new WorkspaceCostRollupService(
+        WorkspaceRollupAccessService rollupAccessService = new WorkspaceRollupAccessService(
                 organizationRepository,
                 projectRepository,
-                workspaceRepository,
                 teamRepository,
                 authenticatedUser,
                 groupService,
                 rbacService
         );
+        service = new WorkspaceCostRollupService(workspaceRepository, rollupAccessService);
 
         orgId = UUID.randomUUID();
         org = new Organization();
@@ -227,6 +228,17 @@ class WorkspaceCostRollupServiceTest {
         ResponseStatusException notFoundForOutsider = assertThrows(ResponseStatusException.class,
                 () -> service.getCostSummary(orgId.toString(), null, outsider));
         assertThat(notFoundForOutsider.getStatusCode()).isEqualTo(HttpStatus.NOT_FOUND);
+        assertThat(notFoundForOutsider.getReason()).isEqualTo("Organization not found");
+
+        // Cross-tenant oracle check: valid and invalid projectId return identical 404 Organization not found.
+        ResponseStatusException validProjForOutsider = assertThrows(ResponseStatusException.class,
+                () -> service.getCostSummary(orgId.toString(), prodProject.getId().toString(), outsider));
+        ResponseStatusException randomProjForOutsider = assertThrows(ResponseStatusException.class,
+                () -> service.getCostSummary(orgId.toString(), UUID.randomUUID().toString(), outsider));
+        assertThat(validProjForOutsider.getStatusCode()).isEqualTo(HttpStatus.NOT_FOUND);
+        assertThat(validProjForOutsider.getReason()).isEqualTo("Organization not found");
+        assertThat(randomProjForOutsider.getStatusCode()).isEqualTo(HttpStatus.NOT_FOUND);
+        assertThat(randomProjForOutsider.getReason()).isEqualTo("Organization not found");
     }
 
     @Test

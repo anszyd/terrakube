@@ -198,7 +198,9 @@ export default function OrganizationsDetailPage({ organizationName, setOrganizat
         setStatusCounts(response.data.statusCounts);
         setPolicyCounts(response.data.policyCounts);
         setDriftCounts(response.data.driftCounts ?? {});
-        loadedCounts.current = { key: countsKey, revision };
+        if (response.data.facetsLoaded !== false) {
+          loadedCounts.current = { key: countsKey, revision };
+        }
       }
       setError(undefined);
       setLoading(false);

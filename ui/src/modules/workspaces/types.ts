@@ -60,6 +60,7 @@ export type WorkspacePageResponse = {
   statusCounts: Record<string, number>;
   policyCounts: Record<string, number>;
   driftCounts?: Record<string, number>;
+  facetsLoaded?: boolean;
 };
 
 export type WorkspaceCostCurrencyTotal = {

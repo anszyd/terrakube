@@ -614,3 +614,46 @@ describe("workspaceService.getCostSummary", () => {
     expect(result).toEqual({ isError: false, responseCode: 200, data: summary });
   });
 });
+
+describe("workspaceService.listWorkspacePage facet fallback", () => {
+  beforeEach(() => {
+    mockApiPost.mockReset();
+    mockAuxGet.mockReset();
+    window._env_ = {
+      ...window._env_,
+      REACT_APP_TERRAKUBE_API_URL: "https://api.example.com/api/v1",
+      REACT_APP_TERRAKUBE_PUBLIC_URL: "",
+    };
+  });
+
+  it("marks facetsLoaded=false and falls back All counts to pageInfo.totalRecords when facets fail", async () => {
+    mockApiPost.mockResolvedValueOnce({
+      isError: false,
+      responseCode: 200,
+      data: {
+        organization: {
+          edges: [
+            {
+              node: {
+                name: "Acme",
+                workspace: { edges: [], pageInfo: { endCursor: "0", hasNextPage: false, totalRecords: 42 } },
+              },
+            },
+          ],
+        },
+      },
+    });
+    mockAuxGet.mockRejectedValueOnce(new Error("503"));
+
+    const result = await workspaceService.listWorkspacePage(
+      { organizationId: "org-1", first: 20, after: 0, sort: "name_asc", driftStatus: "All" },
+      true
+    );
+
+    expect(result.isError).toBe(false);
+    expect(result.data!.facetsLoaded).toBe(false);
+    expect(result.data!.statusCounts.All).toBe(42);
+    expect(result.data!.policyCounts.All).toBe(42);
+    expect(result.data!.driftCounts!.All).toBe(42);
+  });
+});

@@ -8,6 +8,7 @@ For a structural overview of modules, packages, the end-to-end run execution pat
 * Primary key fields (`id`) MUST be typed `UUID` using `@JdbcTypeCode(Types.VARCHAR)` and `@GeneratedValue(strategy = GenerationType.UUID)`.
 * All entity read, list, filter, sorting, and pagination queries MUST go through Elide's native GraphQL endpoint (`/graphql/api/v1`) or JSON:API endpoint (`/api/v1`).
 * NEVER create custom Spring GraphQL controllers (`@Controller`, `@QueryMapping`) or manual JPA Criteria queries for entity CRUD, listing, or pagination. Spring GraphQL (`/graphql`, `/subscriptions`) is strictly reserved for WebSocket subscriptions.
+  - Exception: Read-only aggregate rollup endpoints that return scalar summary counts/totals (never entity lists), such as `/cost/v1` and `/workspaces/v1/organization/{organizationId}/facets`, may use aggregate SQL/Criteria queries provided they share `WorkspaceRollupAccessService` and maintain full RBAC parity with `WorkspaceReadFilter`.
 * Guidelines: [.agents/skills/terrakube-elide-api/SKILL.md](.agents/skills/terrakube-elide-api/SKILL.md)
 
 For MCP exposure, review the [Terrakube MCP skill](.agents/skills/terrakube-mcp/SKILL.md). Keep the read catalog and generated definitions synchronized with the exported model.

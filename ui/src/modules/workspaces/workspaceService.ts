@@ -362,6 +362,7 @@ function buildFacetParams(request: WorkspacePageRequest): Record<string, string 
 }
 
 async function getWorkspaceFacets(request: WorkspacePageRequest): Promise<{
+  loaded: boolean;
   statusCounts: Record<string, number>;
   policyCounts: Record<string, number>;
   driftCounts: Record<string, number>;
@@ -376,12 +377,13 @@ async function getWorkspaceFacets(request: WorkspacePageRequest): Promise<{
       auxClass: "workspace-facets",
     });
     return {
+      loaded: true,
       statusCounts: response.data?.statusCounts ?? {},
       policyCounts: response.data?.policyCounts ?? {},
       driftCounts: response.data?.driftCounts ?? {},
     };
   } catch {
-    return { statusCounts: {}, policyCounts: {}, driftCounts: {} };
+    return { loaded: false, statusCounts: {}, policyCounts: {}, driftCounts: {} };
   }
 }
 
@@ -457,10 +459,11 @@ async function listWorkspacePage(
     includeStatusCounts
       ? getWorkspaceFacets(request)
       : Promise.resolve<{
+          loaded: boolean;
           statusCounts: Record<string, number>;
           policyCounts: Record<string, number>;
           driftCounts: Record<string, number>;
-        }>({ statusCounts: {}, policyCounts: {}, driftCounts: {} }),
+        }>({ loaded: false, statusCounts: {}, policyCounts: {}, driftCounts: {} }),
   ]);
 
   if (response.isError) {
@@ -497,9 +500,11 @@ async function listWorkspacePage(
     projectName: node.project?.edges?.[0]?.node?.name,
   }));
 
+  const facetsLoaded = includeStatusCounts ? facets.loaded : true;
+  const fallbackAll = page.pageInfo?.totalRecords ?? 0;
   const statusCounts: Record<string, number> = includeStatusCounts
     ? {
-        All: facets.statusCounts.All ?? 0,
+        All: facets.loaded ? (facets.statusCounts.All ?? 0) : fallbackAll,
         ...Object.fromEntries(STATUS_COUNT_KEYS.map((key) => [key, facets.statusCounts[key] ?? 0])),
         ...(request.drift !== undefined
           ? { drifted: facets.statusCounts.drifted ?? facets.driftCounts.drifted ?? 0 }
@@ -511,7 +516,7 @@ async function listWorkspacePage(
         ...(request.drift !== undefined ? { drifted: 0 } : {}),
       };
   const policyCounts: Record<string, number> = {
-    All: includeStatusCounts ? (facets.policyCounts.All ?? 0) : 0,
+    All: includeStatusCounts ? (facets.loaded ? (facets.policyCounts.All ?? 0) : fallbackAll) : 0,
     ...Object.fromEntries(
       POLICY_COUNT_KEYS.map((key) => [key, includeStatusCounts ? (facets.policyCounts[key] ?? 0) : 0])
     ),
@@ -526,10 +531,11 @@ async function listWorkspacePage(
       pageInfo: page.pageInfo,
       statusCounts,
       policyCounts,
+      facetsLoaded,
       ...(request.driftStatus !== undefined
         ? {
             driftCounts: {
-              All: includeStatusCounts ? (facets.driftCounts.All ?? 0) : 0,
+              All: includeStatusCounts ? (facets.loaded ? (facets.driftCounts.All ?? 0) : fallbackAll) : 0,
               ...Object.fromEntries(
                 DRIFT_COUNT_KEYS.map((key) => [key, includeStatusCounts ? (facets.driftCounts[key] ?? 0) : 0])
               ),

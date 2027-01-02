@@ -1,23 +1,14 @@
 package io.terrakube.api.plugin.cost;
 
-import com.yahoo.elide.core.security.User;
-import io.terrakube.api.plugin.security.groups.GroupService;
-import io.terrakube.api.plugin.security.rbac.RbacService;
-import io.terrakube.api.plugin.security.token.InternalTokenClassifier;
-import io.terrakube.api.plugin.security.token.InternalTokenType;
-import io.terrakube.api.plugin.security.user.AuthenticatedUser;
-import io.terrakube.api.repository.OrganizationRepository;
-import io.terrakube.api.repository.ProjectRepository;
-import io.terrakube.api.repository.TeamRepository;
+import io.terrakube.api.plugin.workspace.WorkspaceRollupAccessService;
+import io.terrakube.api.plugin.workspace.WorkspaceRollupAccessService.AccessScope;
+import io.terrakube.api.plugin.workspace.WorkspaceRollupAccessService.ResolvedRollupTarget;
 import io.terrakube.api.repository.WorkspaceRepository;
-import io.terrakube.api.rs.Organization;
 import io.terrakube.api.rs.project.Project;
-import io.terrakube.api.rs.team.Team;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.http.HttpStatus;
 import org.springframework.security.core.Authentication;
-import org.springframework.security.oauth2.server.resource.authentication.JwtAuthenticationToken;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.web.server.ResponseStatusException;
@@ -40,84 +31,37 @@ public class WorkspaceCostRollupService {
     private static final String OTHER_KEY = "__other__";
     private static final String OTHER_NAME = "Other";
 
-    private final OrganizationRepository organizationRepository;
-    private final ProjectRepository projectRepository;
     private final WorkspaceRepository workspaceRepository;
-    private final TeamRepository teamRepository;
-    private final AuthenticatedUser authenticatedUser;
-    private final GroupService groupService;
-    private final RbacService rbacService;
+    private final WorkspaceRollupAccessService rollupAccessService;
 
     @Transactional(readOnly = true)
     public WorkspaceCostRollupResponse getCostSummary(
             String organizationIdRaw,
             String projectIdRaw,
             Authentication authentication) {
-        if (authentication == null) {
-            throw new ResponseStatusException(HttpStatus.UNAUTHORIZED, "Authentication required");
-        }
-        if (authentication instanceof JwtAuthenticationToken jwt) {
-            InternalTokenType tokenType = InternalTokenClassifier.classify(jwt.getTokenAttributes());
-            if (tokenType != InternalTokenType.NOT_INTERNAL) {
-                log.warn("Rejected internal token {} for organization cost summary", tokenType);
-                throw new ResponseStatusException(HttpStatus.FORBIDDEN, "Internal tokens cannot access cost summaries");
-            }
-        }
-
-        UUID organizationId = parseUuid(organizationIdRaw, "organizationId");
-        boolean unassignedOnly = UNASSIGNED_KEY.equals(projectIdRaw != null ? projectIdRaw.trim() : null);
-        UUID projectId = (!unassignedOnly && projectIdRaw != null && !projectIdRaw.isBlank())
-                ? parseUuid(projectIdRaw.trim(), "projectId")
-                : null;
-
-        Organization organization = organizationRepository.findById(organizationId)
-                .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "Organization not found"));
-
-        Project project = null;
-        if (projectId != null) {
-            project = projectRepository.findById(projectId)
-                    .filter(p -> p.getOrganization() != null && organizationId.equals(p.getOrganization().getId()))
-                    .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "Project not found"));
-        }
-
-        User elideUser = new User(authentication);
-        boolean superUser = authenticatedUser.isSuperUser(elideUser);
-        Set<String> groups = superUser ? Set.of() : safeGroups(elideUser);
-
-        boolean hasOrgTeam = false;
-        boolean canManageAllWorkspacesInOrg = false;
-        if (!superUser) {
-            if (groups.isEmpty()) {
-                throw new ResponseStatusException(HttpStatus.NOT_FOUND, "Organization not found");
-            }
-            List<Team> matchingTeams = teamRepository.findAllByOrganizationIdAndNameIn(
-                    organizationId, List.copyOf(groups));
-            hasOrgTeam = !matchingTeams.isEmpty();
-            canManageAllWorkspacesInOrg = matchingTeams.stream().anyMatch(rbacService::canManageWorkspace);
-
-            boolean hasProjectAccess = groupService.isMemberWithProjectAccess(elideUser, organization);
-            boolean hasWorkspaceAccess = groupService.isMemberWithLimitedAccessV2(elideUser, organization);
-            if (!hasOrgTeam && !hasProjectAccess && !hasWorkspaceAccess) {
-                throw new ResponseStatusException(HttpStatus.NOT_FOUND, "Organization not found");
-            }
-        }
+        ResolvedRollupTarget target = rollupAccessService.resolve(
+                organizationIdRaw, projectIdRaw, authentication, "organization cost summary");
+        AccessScope scope = target.scope();
+        UUID organizationId = scope.organizationId();
+        UUID projectId = target.projectId();
+        boolean unassignedOnly = target.unassignedOnly();
+        Project project = target.project();
 
         List<WorkspaceRepository.WorkspaceCostAggregate> rows = loadAggregates(
-                organizationId, projectId, unassignedOnly, superUser, groups, hasOrgTeam, canManageAllWorkspacesInOrg);
+                organizationId, projectId, unassignedOnly,
+                scope.superUser(), scope.groups(), scope.hasOrgTeam(), scope.canManageAllWorkspacesInOrg());
 
         long totalVisibleWorkspaces = rows.stream().mapToLong(WorkspaceRepository.WorkspaceCostAggregate::getTotalCount).sum();
-        if (project != null && !superUser && !canManageAllWorkspacesInOrg && totalVisibleWorkspaces == 0) {
-            boolean directProjectMember = project.getProjectAccess() != null
-                    && project.getProjectAccess().stream().anyMatch(pa -> groups.contains(pa.getName()));
-            if (!directProjectMember) {
+        if (project != null && !scope.superUser() && !scope.canManageAllWorkspacesInOrg() && totalVisibleWorkspaces == 0) {
+            if (!rollupAccessService.hasDirectProjectAccess(project, scope)) {
                 throw new ResponseStatusException(HttpStatus.NOT_FOUND, "Project not found");
             }
         }
 
-        boolean canSeeAllProjects = superUser || canManageAllWorkspacesInOrg;
+        boolean canSeeAllProjects = scope.superUser() || scope.canManageAllWorkspacesInOrg();
         Set<UUID> visibleProjectIds = canSeeAllProjects
                 ? Set.of()
-                : safeVisibleProjectIds(organizationId, groups);
+                : safeVisibleProjectIds(organizationId, scope.groups());
 
         String responseProjectId = unassignedOnly
                 ? UNASSIGNED_KEY
@@ -157,22 +101,6 @@ public class WorkspaceCostRollupService {
                         organizationId, projectId, groups, hasOrgTeam, canManageAllWorkspacesInOrg)
                 : workspaceRepository.aggregateOrganizationCostsForGroups(
                         organizationId, groups, hasOrgTeam, canManageAllWorkspacesInOrg);
-    }
-
-    private Set<String> safeGroups(User elideUser) {
-        Set<String> resolved = groupService.getEffectiveGroups(elideUser);
-        return resolved != null ? resolved : Set.of();
-    }
-
-    private static UUID parseUuid(String raw, String fieldName) {
-        if (raw == null || raw.isBlank()) {
-            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Missing " + fieldName);
-        }
-        try {
-            return UUID.fromString(raw.trim());
-        } catch (IllegalArgumentException e) {
-            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Invalid " + fieldName + " UUID");
-        }
     }
 
     private static WorkspaceCostRollupResponse aggregate(

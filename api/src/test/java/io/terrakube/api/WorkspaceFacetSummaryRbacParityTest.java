@@ -31,6 +31,7 @@ import java.util.UUID;
 
 import static io.restassured.RestAssured.given;
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.hamcrest.Matchers.equalTo;
 
 class WorkspaceFacetSummaryRbacParityTest extends ServerApplicationTests {
 
@@ -180,6 +181,26 @@ class WorkspaceFacetSummaryRbacParityTest extends ServerApplicationTests {
                 .when().get("/workspaces/v1/organization/" + UUID.randomUUID() + "/facets")
                 .then().statusCode(HttpStatus.NOT_FOUND.value());
 
+        // Cross-tenant oracle: unauthorized org with valid vs invalid projectId both return 404 Organization not found
+        Response validProjOutsider = given().header("Authorization", "Bearer " + outsiderPat)
+                .queryParam("projectId", alpha.getId().toString())
+                .when().get("/workspaces/v1/organization/" + org.getId() + "/facets");
+        validProjOutsider.then().statusCode(HttpStatus.NOT_FOUND.value());
+        Response randomProjOutsider = given().header("Authorization", "Bearer " + outsiderPat)
+                .queryParam("projectId", UUID.randomUUID().toString())
+                .when().get("/workspaces/v1/organization/" + org.getId() + "/facets");
+        randomProjOutsider.then().statusCode(HttpStatus.NOT_FOUND.value());
+        assertThat(validProjOutsider.jsonPath().getString("detail"))
+                .isEqualTo(randomProjOutsider.jsonPath().getString("detail"));
+
+        // Workspace-level member querying a visible project with a 0-match filter must get 200 (All=0), not 404
+        given().header("Authorization", "Bearer " + generatePAT(wsGroup))
+                .queryParam("projectId", beta.getId().toString())
+                .queryParam("search", "definitely-no-match-xyz")
+                .when().get("/workspaces/v1/organization/" + org.getId() + "/facets")
+                .then().statusCode(HttpStatus.OK.value())
+                .body("statusCounts.All", equalTo(0));
+
         // Project scope denied for unauthorized project
         given().header("Authorization", "Bearer " + generatePAT(projGroup))
                 .queryParam("projectId", beta.getId().toString())
@@ -215,7 +236,16 @@ class WorkspaceFacetSummaryRbacParityTest extends ServerApplicationTests {
         t.setRole(role);
         t.setManageWorkspace(flags);
         t.setManageState(flags);
+        t.setManageCollection(flags);
         t.setManageJob(flags);
+        t.setManageModule(flags);
+        t.setManageProvider(flags);
+        t.setManageVcs(flags);
+        t.setManageTemplate(flags);
+        t.setManagePolicies(flags);
+        t.setPlanJob(flags);
+        t.setApproveJob(flags);
+        t.setDestroyJob(flags);
         return t;
     }
 

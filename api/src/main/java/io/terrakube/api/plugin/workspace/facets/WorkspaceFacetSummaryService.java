@@ -1,21 +1,13 @@
 package io.terrakube.api.plugin.workspace.facets;
 
-import com.yahoo.elide.core.security.User;
-import io.terrakube.api.plugin.security.groups.GroupService;
-import io.terrakube.api.plugin.security.rbac.RbacService;
-import io.terrakube.api.plugin.security.token.InternalTokenClassifier;
-import io.terrakube.api.plugin.security.token.InternalTokenType;
-import io.terrakube.api.plugin.security.user.AuthenticatedUser;
-import io.terrakube.api.repository.OrganizationRepository;
-import io.terrakube.api.repository.ProjectRepository;
-import io.terrakube.api.repository.TeamRepository;
-import io.terrakube.api.rs.Organization;
+import io.terrakube.api.plugin.workspace.WorkspaceRollupAccessService;
+import io.terrakube.api.plugin.workspace.WorkspaceRollupAccessService.AccessScope;
+import io.terrakube.api.plugin.workspace.WorkspaceRollupAccessService.ResolvedRollupTarget;
 import io.terrakube.api.rs.job.Job;
 import io.terrakube.api.rs.job.JobStatus;
 import io.terrakube.api.rs.policy.PolicyComplianceStatus;
 import io.terrakube.api.rs.project.Project;
 import io.terrakube.api.rs.project.access.ProjectAccess;
-import io.terrakube.api.rs.team.Team;
 import io.terrakube.api.rs.workspace.Workspace;
 import io.terrakube.api.rs.workspace.access.Access;
 import io.terrakube.api.rs.workspace.tag.WorkspaceTag;
@@ -29,10 +21,8 @@ import jakarta.persistence.criteria.Predicate;
 import jakarta.persistence.criteria.Root;
 import jakarta.persistence.criteria.Subquery;
 import lombok.RequiredArgsConstructor;
-import lombok.extern.slf4j.Slf4j;
 import org.springframework.http.HttpStatus;
 import org.springframework.security.core.Authentication;
-import org.springframework.security.oauth2.server.resource.authentication.JwtAuthenticationToken;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.web.server.ResponseStatusException;
@@ -45,33 +35,22 @@ import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
 
-@Slf4j
 @Service
 @RequiredArgsConstructor
 public class WorkspaceFacetSummaryService {
 
-    private static final String UNASSIGNED_KEY = "__unassigned__";
+    private static final int GROUP_BATCH_SIZE = 500;
     private static final List<String> STATUS_KEYS = List.of(
             "waitingApproval", "failed", "pending", "queue", "running", "completed", "rejected", "NeverExecuted");
     private static final List<String> POLICY_KEYS = List.of("COMPLIANT", "NON_COMPLIANT", "EXEMPTED", "UNKNOWN");
     private static final List<String> DRIFT_KEYS = List.of("drifted", "clean", "enabled", "auto_paused");
 
     private final EntityManager entityManager;
-    private final OrganizationRepository organizationRepository;
-    private final ProjectRepository projectRepository;
-    private final TeamRepository teamRepository;
-    private final AuthenticatedUser authenticatedUser;
-    private final GroupService groupService;
-    private final RbacService rbacService;
+    private final WorkspaceRollupAccessService rollupAccessService;
 
     public record FacetQuery(
             String projectId, String search, String status, String policyStatus,
             boolean drift, String driftStatus, boolean pricedOnly, List<String> tagFilters) {
-    }
-
-    private record AccessScope(
-            UUID organizationId, boolean superUser, Set<String> groups,
-            boolean hasOrgTeam, boolean canManageAllWorkspacesInOrg) {
     }
 
     private enum OmittedFacet {
@@ -81,33 +60,20 @@ public class WorkspaceFacetSummaryService {
     @Transactional(readOnly = true)
     public WorkspaceFacetSummaryResponse getFacetSummary(
             String organizationIdRaw, FacetQuery query, Authentication authentication) {
-        if (authentication == null) {
-            throw new ResponseStatusException(HttpStatus.UNAUTHORIZED, "Authentication required");
-        }
-        if (authentication instanceof JwtAuthenticationToken jwt) {
-            InternalTokenType tokenType = InternalTokenClassifier.classify(jwt.getTokenAttributes());
-            if (tokenType != InternalTokenType.NOT_INTERNAL) {
-                log.warn("Rejected internal token {} for organization workspace facets", tokenType);
-                throw new ResponseStatusException(HttpStatus.FORBIDDEN, "Internal tokens cannot access workspace facets");
-            }
-        }
+        ResolvedRollupTarget target = rollupAccessService.resolve(
+                organizationIdRaw, query.projectId(), authentication, "workspace facets");
+        AccessScope scope = target.scope();
+        UUID organizationId = scope.organizationId();
+        UUID projectId = target.projectId();
+        boolean unassignedOnly = target.unassignedOnly();
+        Project project = target.project();
 
-        UUID organizationId = parseUuid(organizationIdRaw, "organizationId");
-        boolean unassignedOnly = UNASSIGNED_KEY.equals(trimToNull(query.projectId()));
-        UUID projectId = (!unassignedOnly && trimToNull(query.projectId()) != null)
-                ? parseUuid(query.projectId(), "projectId") : null;
-
-        Organization organization = organizationRepository.findById(organizationId)
-                .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "Organization not found"));
-        Project project = projectId == null ? null : projectRepository.findById(projectId)
-                .filter(p -> p.getOrganization() != null && organizationId.equals(p.getOrganization().getId()))
-                .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "Project not found"));
-
-        AccessScope scope = resolveAccessScope(organization, authentication);
         if (project != null && !scope.superUser() && !scope.canManageAllWorkspacesInOrg()) {
-            boolean direct = project.getProjectAccess() != null
-                    && project.getProjectAccess().stream().anyMatch(pa -> scope.groups().contains(pa.getName()));
-            if (!direct && countMatchingWorkspaces(scope, projectId, false, query, OmittedFacet.NONE) == 0) {
+            boolean direct = rollupAccessService.hasDirectProjectAccess(project, scope);
+            // Use an unfiltered FacetQuery so valid workspace-level access with 0 matching filters returns 200 (total=0), not 404.
+            FacetQuery visibilityQuery = new FacetQuery(
+                    query.projectId(), null, null, null, false, null, false, List.of());
+            if (!direct && countMatchingWorkspaces(scope, projectId, false, visibilityQuery, OmittedFacet.NONE) == 0) {
                 throw new ResponseStatusException(HttpStatus.NOT_FOUND, "Project not found");
             }
         }
@@ -120,11 +86,9 @@ public class WorkspaceFacetSummaryService {
         Map<String, Long> driftCounts = initCounts(DRIFT_KEYS);
 
         if (!crossFiltered) {
-            // Fast path: 1 GROUP BY query + 1 waitingApproval count query = 2 SQL queries total.
             List<Tuple> rows = queryGroupedFacets(scope, projectId, unassignedOnly, query, OmittedFacet.NONE);
             accumulate(rows, statusCounts, policyCounts, driftCounts);
         } else {
-            // Cross-filtered path: each dimension omits its own filter for exact GraphQL facet parity.
             accumulate(queryGroupedFacets(scope, projectId, unassignedOnly, query, OmittedFacet.STATUS), statusCounts, null, null);
             accumulate(queryGroupedFacets(scope, projectId, unassignedOnly, query, OmittedFacet.POLICY), null, policyCounts, null);
             accumulate(queryGroupedFacets(scope, projectId, unassignedOnly, query, OmittedFacet.DRIFT), null, null, driftCounts);
@@ -133,28 +97,6 @@ public class WorkspaceFacetSummaryService {
         statusCounts.put("drifted", driftCounts.getOrDefault("drifted", 0L));
 
         return new WorkspaceFacetSummaryResponse(organizationId.toString(), statusCounts, policyCounts, driftCounts);
-    }
-
-    private AccessScope resolveAccessScope(Organization organization, Authentication authentication) {
-        User elideUser = new User(authentication);
-        boolean superUser = authenticatedUser.isSuperUser(elideUser);
-        Set<String> resolved = superUser ? Set.of() : groupService.getEffectiveGroups(elideUser);
-        Set<String> groups = resolved != null ? resolved : Set.of();
-        boolean hasOrgTeam = false;
-        boolean canManageAll = false;
-        if (!superUser) {
-            if (groups.isEmpty()) {
-                throw new ResponseStatusException(HttpStatus.NOT_FOUND, "Organization not found");
-            }
-            List<Team> teams = teamRepository.findAllByOrganizationIdAndNameIn(organization.getId(), List.copyOf(groups));
-            hasOrgTeam = !teams.isEmpty();
-            canManageAll = teams.stream().anyMatch(rbacService::canManageWorkspace);
-            if (!hasOrgTeam && !groupService.isMemberWithProjectAccess(elideUser, organization)
-                    && !groupService.isMemberWithLimitedAccessV2(elideUser, organization)) {
-                throw new ResponseStatusException(HttpStatus.NOT_FOUND, "Organization not found");
-            }
-        }
-        return new AccessScope(organization.getId(), superUser, groups, hasOrgTeam, canManageAll);
     }
 
     private long countMatchingWorkspaces(
@@ -207,20 +149,24 @@ public class WorkspaceFacetSummaryService {
         List<Predicate> predicates = new ArrayList<>();
         predicates.add(cb.equal(w.get("organization").get("id"), scope.organizationId()));
 
-        if (!scope.superUser()) {
+        if (!scope.superUser() && !scope.canManageAllWorkspacesInOrg()) {
             List<Predicate> access = new ArrayList<>();
             if (scope.hasOrgTeam()) {
-                access.add(scope.canManageAllWorkspacesInOrg() ? cb.conjunction() : cb.isNull(p));
+                access.add(cb.isNull(p));
             }
             if (!scope.groups().isEmpty()) {
                 Subquery<Integer> projectSub = cq.subquery(Integer.class);
                 Root<ProjectAccess> pa = projectSub.from(ProjectAccess.class);
-                projectSub.select(cb.literal(1)).where(cb.equal(pa.get("project"), p), pa.get("name").in(scope.groups()));
+                projectSub.select(cb.literal(1)).where(
+                        cb.equal(pa.get("project"), p),
+                        chunkedIn(cb, pa.get("name"), scope.groups()));
                 access.add(cb.and(cb.isNotNull(p), cb.exists(projectSub)));
 
                 Subquery<Integer> wsSub = cq.subquery(Integer.class);
                 Root<Access> a = wsSub.from(Access.class);
-                wsSub.select(cb.literal(1)).where(cb.equal(a.get("workspace"), w), a.get("name").in(scope.groups()));
+                wsSub.select(cb.literal(1)).where(
+                        cb.equal(a.get("workspace"), w),
+                        chunkedIn(cb, a.get("name"), scope.groups()));
                 access.add(cb.exists(wsSub));
             }
             predicates.add(access.isEmpty() ? cb.disjunction() : cb.or(access.toArray(Predicate[]::new)));
@@ -232,28 +178,37 @@ public class WorkspaceFacetSummaryService {
             predicates.add(cb.equal(p.get("id"), projectId));
         }
 
-        String search = trimToNull(query.search());
+        String search = WorkspaceRollupAccessService.trimToNull(query.search());
         if (search != null) {
             String escaped = "%" + search.toLowerCase(Locale.ROOT).replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "%";
             predicates.add(cb.or(
-                    cb.like(cb.lower(cb.coalesce(w.get("name"), "")), escaped, '\\'),
-                    cb.like(cb.lower(cb.coalesce(w.get("description"), "")), escaped, '\\')));
+                    cb.like(cb.lower(w.get("name")), escaped, '\\'),
+                    cb.like(cb.lower(w.get("description")), escaped, '\\')));
         }
         if (query.pricedOnly()) {
             predicates.add(cb.isNotNull(w.get("currentMonthlyCost")));
         }
 
-        for (String rawTag : query.tagFilters()) {
-            String trimmed = trimToNull(rawTag);
-            if (trimmed == null) continue;
-            int eq = trimmed.indexOf('=');
-            String tagId = eq >= 0 ? trimmed.substring(0, eq) : trimmed;
-            String value = eq >= 0 ? trimmed.substring(eq + 1) : null;
-            Subquery<Integer> tagSub = cq.subquery(Integer.class);
-            Root<WorkspaceTag> wt = tagSub.from(WorkspaceTag.class);
-            List<Predicate> tagPreds = new ArrayList<>(List.of(cb.equal(wt.get("workspace"), w), cb.equal(wt.get("tagId"), tagId)));
-            if (value != null && !value.isEmpty()) tagPreds.add(cb.equal(wt.get("value"), value));
-            predicates.add(cb.exists(tagSub.select(cb.literal(1)).where(tagPreds.toArray(Predicate[]::new))));
+        if (query.tagFilters() != null) {
+            for (String rawTag : query.tagFilters()) {
+                if (rawTag == null || rawTag.isBlank()) {
+                    continue;
+                }
+                int eq = rawTag.indexOf('=');
+                String tagId = (eq >= 0 ? rawTag.substring(0, eq) : rawTag).trim();
+                if (tagId.isEmpty()) {
+                    continue;
+                }
+                // Preserve exact tag value (including significant whitespace) when '=' is present.
+                String value = eq >= 0 ? rawTag.substring(eq + 1) : null;
+                Subquery<Integer> tagSub = cq.subquery(Integer.class);
+                Root<WorkspaceTag> wt = tagSub.from(WorkspaceTag.class);
+                List<Predicate> tagPreds = new ArrayList<>(List.of(cb.equal(wt.get("workspace"), w), cb.equal(wt.get("tagId"), tagId)));
+                if (value != null && !value.isEmpty()) {
+                    tagPreds.add(cb.equal(wt.get("value"), value));
+                }
+                predicates.add(cb.exists(tagSub.select(cb.literal(1)).where(tagPreds.toArray(Predicate[]::new))));
+            }
         }
 
         if (omit != OmittedFacet.STATUS && isActiveFilter(query.status())) {
@@ -273,7 +228,9 @@ public class WorkspaceFacetSummaryService {
                     : cb.equal(w.get("policyComplianceStatus"), parseEnum(PolicyComplianceStatus.class, policy, "policyStatus")));
         }
         if (omit != OmittedFacet.DRIFT) {
-            if (query.drift()) predicates.add(cb.equal(w.get("driftStatus"), "drifted"));
+            if (query.drift()) {
+                predicates.add(cb.equal(w.get("driftStatus"), "drifted"));
+            }
             if (isActiveFilter(query.driftStatus())) {
                 switch (query.driftStatus().trim()) {
                     case "drifted" -> predicates.add(cb.equal(w.get("driftStatus"), "drifted"));
@@ -287,6 +244,19 @@ public class WorkspaceFacetSummaryService {
         return predicates;
     }
 
+    private static Predicate chunkedIn(
+            CriteriaBuilder cb, jakarta.persistence.criteria.Expression<String> expr, Set<String> groups) {
+        List<String> all = List.copyOf(groups);
+        if (all.size() <= GROUP_BATCH_SIZE) {
+            return expr.in(all);
+        }
+        List<Predicate> chunks = new ArrayList<>();
+        for (int from = 0; from < all.size(); from += GROUP_BATCH_SIZE) {
+            chunks.add(expr.in(all.subList(from, Math.min(from + GROUP_BATCH_SIZE, all.size()))));
+        }
+        return cb.or(chunks.toArray(Predicate[]::new));
+    }
+
     private static void accumulate(
             List<Tuple> rows, Map<String, Long> statusCounts, Map<String, Long> policyCounts, Map<String, Long> driftCounts) {
         long all = 0L;
@@ -296,18 +266,28 @@ public class WorkspaceFacetSummaryService {
             if (statusCounts != null) {
                 JobStatus status = (JobStatus) row.get(0);
                 String key = status == null ? "NeverExecuted" : status.name();
-                if (statusCounts.containsKey(key) && !"waitingApproval".equals(key)) statusCounts.merge(key, cnt, Long::sum);
+                if (statusCounts.containsKey(key) && !"waitingApproval".equals(key)) {
+                    statusCounts.merge(key, cnt, Long::sum);
+                }
             }
             if (policyCounts != null) {
                 PolicyComplianceStatus policy = (PolicyComplianceStatus) row.get(1);
                 String key = policy == null ? "UNKNOWN" : policy.name();
-                if (policyCounts.containsKey(key)) policyCounts.merge(key, cnt, Long::sum);
+                if (policyCounts.containsKey(key)) {
+                    policyCounts.merge(key, cnt, Long::sum);
+                }
             }
             if (driftCounts != null) {
                 String drift = (String) row.get(2);
-                if ("drifted".equals(drift) || "clean".equals(drift)) driftCounts.merge(drift, cnt, Long::sum);
-                if (Boolean.TRUE.equals(row.get(3))) driftCounts.merge("enabled", cnt, Long::sum);
-                if (Boolean.TRUE.equals(row.get(4))) driftCounts.merge("auto_paused", cnt, Long::sum);
+                if ("drifted".equals(drift) || "clean".equals(drift)) {
+                    driftCounts.merge(drift, cnt, Long::sum);
+                }
+                if (Boolean.TRUE.equals(row.get(3))) {
+                    driftCounts.merge("enabled", cnt, Long::sum);
+                }
+                if (Boolean.TRUE.equals(row.get(4))) {
+                    driftCounts.merge("auto_paused", cnt, Long::sum);
+                }
             }
         }
         if (statusCounts != null) statusCounts.put("All", all);
@@ -323,14 +303,8 @@ public class WorkspaceFacetSummaryService {
     }
 
     private static boolean isActiveFilter(String value) {
-        String trimmed = trimToNull(value);
+        String trimmed = WorkspaceRollupAccessService.trimToNull(value);
         return trimmed != null && !"All".equals(trimmed);
-    }
-
-    private static String trimToNull(String raw) {
-        if (raw == null) return null;
-        String trimmed = raw.trim();
-        return trimmed.isEmpty() ? null : trimmed;
     }
 
     private static <E extends Enum<E>> E parseEnum(Class<E> type, String raw, String fieldName) {
@@ -338,16 +312,6 @@ public class WorkspaceFacetSummaryService {
             return Enum.valueOf(type, raw);
         } catch (IllegalArgumentException e) {
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Invalid " + fieldName);
-        }
-    }
-
-    private static UUID parseUuid(String raw, String fieldName) {
-        String trimmed = trimToNull(raw);
-        if (trimmed == null) throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Missing " + fieldName);
-        try {
-            return UUID.fromString(trimmed);
-        } catch (IllegalArgumentException e) {
-            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Invalid " + fieldName + " UUID");
         }
     }
 }

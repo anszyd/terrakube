@@ -323,8 +323,10 @@ class InfracostLifecycleIntegrationTest {
                 .build();
         Authentication userAuth = new JwtAuthenticationToken(userJwt);
 
-        WorkspaceCostRollupService rollupService = new WorkspaceCostRollupService(
-                orgRepo, projectRepo, workspaceRepo, teamRepo, authUser, groupService, rbacService);
+        io.terrakube.api.plugin.workspace.WorkspaceRollupAccessService rollupAccessService =
+                new io.terrakube.api.plugin.workspace.WorkspaceRollupAccessService(
+                        orgRepo, projectRepo, teamRepo, authUser, groupService, rbacService);
+        WorkspaceCostRollupService rollupService = new WorkspaceCostRollupService(workspaceRepo, rollupAccessService);
 
         WorkspaceCostRollupResponse rollupAfterApply = rollupService.getCostSummary(orgId.toString(), null, userAuth);
         assertThat(rollupAfterApply.pricedWorkspaces()).isEqualTo(1);
