@@ -241,19 +241,19 @@ describe("setupWorkspaceIncludes job and history titles", () => {
   it("generates dynamic Triggered via <Source> titles for non-UI webhook runs", async () => {
     const { jobs, history } = await runSetup(createPayload("Github", "Gitlab"));
     expect(jobs[0].title).toBe("Triggered via GitHub");
-    expect(history[0].title).toBe("Triggered via GitLab");
+    expect(history).toEqual([]);
   });
 
   it("formats Azure DevOps and CLI titles properly", async () => {
     const { jobs, history } = await runSetup(createPayload("AzureDevops", "CLI"));
     expect(jobs[0].title).toBe("Triggered via Azure DevOps");
-    expect(history[0].title).toBe("Triggered via CLI");
+    expect(history).toEqual([]);
   });
 
   it("keeps 'Queue manually using Terraform' for UI runs or undefined via", async () => {
     const { jobs, history } = await runSetup(createPayload("UI", undefined));
     expect(jobs[0].title).toBe("Queue manually using Terraform");
-    expect(history[0].title).toBe("Queue manually using Terraform");
+    expect(history).toEqual([]);
   });
 
   it("uses the job comment as the run title when one is set", async () => {
@@ -287,9 +287,9 @@ describe("workspacePageRequest", () => {
   const tabs = ["1", "2", "3", "4", "5", "6", "7"];
 
   it("includes each tab's collections only on the tabs that show them", () => {
-    const base = ["history", "vcs", "organization", "project"];
-    expect(includes("1")).toEqual(["job", ...base]);
-    expect(includes("2")).toEqual(["job", ...base]);
+    const base = ["vcs", "organization", "project"];
+    expect(includes("1")).toEqual(base);
+    expect(includes("2")).toEqual(base);
     expect(includes("2", true)).toEqual(base);
     expect(includes("3")).toEqual(base);
     expect(includes("4")).toEqual(["variable", "reference", ...base]);
@@ -317,14 +317,15 @@ describe("workspacePageRequest", () => {
     });
   });
 
-  it("never asks for the job fields computed from every step", () => {
-    const jobFields = params("1").get("fields[job]")!.split(",");
-    expect(jobFields).not.toContain("planDurationMs");
-    expect(jobFields).not.toContain("applyDurationMs");
-    expect(jobFields).toContain("comments");
+  it("never includes job on the workspace endpoint so runs stay server-paginated", () => {
+    tabs.forEach((tab) => {
+      expect(includes(tab)).not.toContain("job");
+      expect(params(tab).has("fields[job]")).toBe(false);
+      expect(params(tab).get("fields[workspace]")!.split(",")).not.toContain("job");
+    });
   });
 
-  it("asks for all workspace fields, since action scripts may read any of them", () => {
+  it("asks for all workspace fields except job, since action scripts may read any of them", () => {
     const allWorkspaceFields = [
       "allowRemoteApply",
       "branch",
@@ -378,7 +379,6 @@ describe("workspacePageRequest", () => {
       "access",
       "agent",
       "history",
-      "job",
       "notificationConfiguration",
       "organization",
       "project",
@@ -393,13 +393,6 @@ describe("workspacePageRequest", () => {
       "workspaceTag",
     ];
     expect(params("1").get("fields[workspace]")!.split(",").sort()).toEqual([...allWorkspaceFields].sort());
-  });
-
-  it("asks for the job fields the run list, latest run and drift card show", () => {
-    const jobFields = params("1").get("fields[job]")!.split(",");
-    ["prNumber", "planAdd", "planChange", "planDestroy", "driftResult"].forEach((field) =>
-      expect(jobFields).toContain(field)
-    );
   });
 });
 
@@ -456,7 +449,7 @@ describe("setupWorkspaceIncludes on a request without a tab's collections", () =
       "ws-1"
     );
 
-    expect(setters.history).toHaveBeenCalledWith([]);
+    expect(setters.history).not.toHaveBeenCalled();
     [
       setters.variables,
       setters.jobs,

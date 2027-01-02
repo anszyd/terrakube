@@ -114,23 +114,18 @@ describe("WorkspaceDetails", () => {
     "inheritExecutionMode,inheritAgent,effectiveExecutionMode,effectiveAgentId," +
     "globalRemoteState,iacType,lastJobDate,lastJobStatus,lockDescription,locked,moduleSshKey,name," +
     "policyComplianceStatus,policyHardViolations,policySoftViolations,projectRemoteState,requireApproveToApply," +
-    "restrictApplyToConfiguredBranch,sharedIds,source,terraformVersion,updatedBy,updatedDate,access,agent,history,job," +
+    "restrictApplyToConfiguredBranch,sharedIds,source,terraformVersion,updatedBy,updatedDate,access,agent,history," +
     "notificationConfiguration,organization,project,reference,runTriggers,schedule,sourceRunTriggers,ssh,variable," +
     "vcs,webhook,workspaceTag";
-  const BASE_FIELDS =
-    `&${WORKSPACE_FIELDS}&fields[history]=jobReference,output,createdBy,createdDate&fields[vcs]=vcsType` +
-    "&fields[organization]=name&fields[project]=name";
-  const OVERVIEW_URL =
-    `organization/org-1/workspace/ws-1?include=job,history,vcs,organization,project${BASE_FIELDS}` +
-    "&fields[job]=status,via,comments,createdBy,createdDate,updatedDate,commitId,templateReference,approvedBy," +
-    "approvedAt,approvalTeam,prCommentError,prNumber,planAdd,planChange,planDestroy,driftResult";
+  const BASE_FIELDS = `&${WORKSPACE_FIELDS}&fields[vcs]=vcsType` + "&fields[organization]=name&fields[project]=name";
+  const OVERVIEW_URL = `organization/org-1/workspace/ws-1?include=vcs,organization,project${BASE_FIELDS}`;
   const VARIABLES_URL =
-    `organization/org-1/workspace/ws-1?include=variable,reference,history,vcs,organization,project${BASE_FIELDS}` +
+    `organization/org-1/workspace/ws-1?include=variable,reference,vcs,organization,project${BASE_FIELDS}` +
     "&fields[variable]=key,value,category,hcl,sensitive,incomplete,description&fields[reference]=";
   const SCHEDULES_URL =
-    `organization/org-1/workspace/ws-1?include=schedule,history,vcs,organization,project${BASE_FIELDS}` +
+    `organization/org-1/workspace/ws-1?include=schedule,vcs,organization,project${BASE_FIELDS}` +
     "&fields[schedule]=cron,templateReference";
-  const BASE_URL = `organization/org-1/workspace/ws-1?include=history,vcs,organization,project${BASE_FIELDS}`;
+  const BASE_URL = `organization/org-1/workspace/ws-1?include=vcs,organization,project${BASE_FIELDS}`;
 
   const workspaceResponse = (included: object[] = []) => ({
     data: {
@@ -147,9 +142,27 @@ describe("WorkspaceDetails", () => {
   // Workspace requests stay pending until the test answers them.
   const pendingWorkspaceRequests = () => {
     const pending = new Map<string, (included?: object[]) => void>();
+    const jobsByWs = new Map<string, object[]>();
     getMock.mockImplementation((url: string) => {
       if (url.startsWith("organization/org-1/workspace/ws-1?")) {
-        return new Promise((resolve) => pending.set(url, (included) => resolve(workspaceResponse(included))));
+        return new Promise((resolve) =>
+          pending.set(url, (included) => {
+            if (included) {
+              jobsByWs.set(
+                "ws-1",
+                included.filter((item: any) => item.type === "job")
+              );
+            }
+            resolve(workspaceResponse(included));
+          })
+        );
+      }
+      if (url.startsWith("organization/org-1/workspace/ws-1/job?")) {
+        const list = jobsByWs.get("ws-1") ?? [];
+        return Promise.resolve({ data: { data: list, meta: { page: { totalRecords: list.length } } } });
+      }
+      if (url.startsWith("organization/org-1/workspace/ws-1/history?")) {
+        return Promise.resolve({ data: { data: [], meta: { page: { totalRecords: 0 } } } });
       }
       if (url === "organization/org-1/workspace/ws-1") return Promise.resolve(workspaceResponse());
       return Promise.resolve({ data: { data: [] } });
@@ -201,11 +214,13 @@ describe("WorkspaceDetails", () => {
     const answer = pendingWorkspaceRequests();
     renderTab(tab);
     await answer(url);
-    const workspaceRequests = getMock.mock.calls.map(([called]) => called).filter((called) => called.includes("?"));
+    const workspaceRequests = getMock.mock.calls
+      .map(([called]) => called)
+      .filter((called) => called.startsWith("organization/org-1/workspace/ws-1?"));
     expect(workspaceRequests).toEqual([url]);
   });
 
-  it("shows a spinner, not an empty run list, until a load with the runs lands", async () => {
+  it("mounts RunList immediately on Runs tab without waiting for workspace overview runs", async () => {
     const answer = pendingWorkspaceRequests();
     const showTab = renderTab("4");
     await answer(VARIABLES_URL);
@@ -213,8 +228,7 @@ describe("WorkspaceDetails", () => {
 
     showTab("2");
     await waitFor(() => expect(getMock).toHaveBeenCalledWith(OVERVIEW_URL));
-    expect(screen.queryByText(/No runs yet/)).not.toBeInTheDocument();
-    expect(document.querySelector(".ant-spin")).toBeInTheDocument();
+    expect(await screen.findByRole("heading", { name: /^Runs \(/ })).toBeInTheDocument();
 
     await answer(OVERVIEW_URL);
     expect(await screen.findByText(/No runs yet/)).toBeInTheDocument();
@@ -241,7 +255,9 @@ describe("WorkspaceDetails", () => {
     showTab("3");
     showTab("6");
     await act(async () => undefined);
-    const workspaceRequests = getMock.mock.calls.map(([called]) => called).filter((called) => called.includes("?"));
+    const workspaceRequests = getMock.mock.calls
+      .map(([called]) => called)
+      .filter((called) => called.startsWith("organization/org-1/workspace/ws-1?"));
     expect(workspaceRequests).toEqual([VARIABLES_URL]);
 
     showTab("4");
@@ -335,7 +351,26 @@ describe("WorkspaceDetails", () => {
     workspaceAttributes: Record<string, unknown> = {},
     project?: { id: string; name: string }
   ) => {
+    const jobItems = runs.map((run) => ({
+      id: run.id,
+      type: "job",
+      attributes: {
+        status: run.status,
+        createdBy: "someone",
+        createdDate: "2026-10-19T10:00:00Z",
+        updatedDate: "2026-10-19T10:05:00Z",
+        via: "UI",
+        planAdd: run.planAdd,
+        planChange: run.planChange,
+        planDestroy: run.planDestroy,
+      },
+    }));
     getMock.mockImplementation((url: string) => {
+      if (url.startsWith("organization/org-1/workspace/ws-1/job?")) {
+        return Promise.resolve({
+          data: { data: jobItems, meta: { page: { totalRecords: jobItems.length } } },
+        });
+      }
       if (url.includes("/workspace/ws-1")) {
         return Promise.resolve({
           data: {
@@ -361,20 +396,6 @@ describe("WorkspaceDetails", () => {
             included: [
               { id: "org-1", type: "organization", attributes: { name: "test-org" } },
               ...(project ? [{ id: project.id, type: "project", attributes: { name: project.name } }] : []),
-              ...runs.map((run) => ({
-                id: run.id,
-                type: "job",
-                attributes: {
-                  status: run.status,
-                  createdBy: "someone",
-                  createdDate: "2026-10-19T10:00:00Z",
-                  updatedDate: "2026-10-19T10:05:00Z",
-                  via: "UI",
-                  planAdd: run.planAdd,
-                  planChange: run.planChange,
-                  planDestroy: run.planDestroy,
-                },
-              })),
             ],
           },
         });
@@ -672,18 +693,25 @@ describe("WorkspaceDetails", () => {
       let templates: unknown[] = [];
       getMock.mockImplementation((url: string) => {
         if (url === "organization/org-1/template") return Promise.resolve({ data: { data: templates } });
-        if (url.includes("/workspace/ws-1")) {
+        if (url.startsWith("organization/org-1/workspace/ws-1/job?")) {
           return Promise.resolve({
             data: {
-              ...workspaceResponse.data,
-              included: [
-                ...workspaceResponse.data.included,
+              data: [
                 {
                   id: "1",
                   type: "job",
                   attributes: { status: "completed", templateReference: "tpl-1", createdDate: "2026-10-19T10:00:00Z" },
                 },
               ],
+              meta: { page: { totalRecords: 1 } },
+            },
+          });
+        }
+        if (url.includes("/workspace/ws-1")) {
+          return Promise.resolve({
+            data: {
+              ...workspaceResponse.data,
+              included: [...workspaceResponse.data.included],
             },
           });
         }

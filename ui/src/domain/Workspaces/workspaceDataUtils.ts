@@ -55,7 +55,6 @@ function getJobComment(comments: unknown): string | undefined {
 export const include = {
   VARIABLE: "variable",
   JOB: "job",
-  HISTORY: "history",
   SCHEDULE: "schedule",
   VCS: "vcs",
   REFERENCE: "reference",
@@ -72,23 +71,13 @@ const WORKSPACE_FIELDS =
   "globalRemoteState,iacType,lastJobDate,lastJobStatus,lockDescription,locked,moduleSshKey,name," +
   "policyComplianceStatus,policyHardViolations,policySoftViolations,projectRemoteState,requireApproveToApply," +
   "restrictApplyToConfiguredBranch,sharedIds,source,terraformVersion," +
-  "updatedBy,updatedDate,access,agent,history,job,notificationConfiguration,organization,project,reference," +
+  "updatedBy,updatedDate,access,agent,history,notificationConfiguration,organization,project,reference," +
   "runTriggers,schedule,sourceRunTriggers,ssh,variable,vcs,webhook,workspaceTag";
 
-// Without planDurationMs/applyDurationMs, which would load every job's steps.
-const JOB_FIELDS =
-  "fields[job]=status,via,comments,createdBy,createdDate,updatedDate,commitId,templateReference,approvedBy,approvedAt," +
-  "approvalTeam,prCommentError,prNumber,planAdd,planChange,planDestroy,driftResult";
-
-// The header, status strip and rail read these on every tab; the newest history entry also feeds the state preview.
-const BASE_INCLUDE = "history,vcs,organization,project";
-const BASE_FIELDS = [
-  WORKSPACE_FIELDS,
-  "fields[history]=jobReference,output,createdBy,createdDate",
-  "fields[vcs]=vcsType",
-  "fields[organization]=name",
-  "fields[project]=name",
-];
+// History and jobs are loaded separately via server-side pagination (historyService.ts / runService.ts)
+// so large workspaces never materialize their full history on every workspace load or 10s poll.
+const BASE_INCLUDE = "vcs,organization,project";
+const BASE_FIELDS = [WORKSPACE_FIELDS, "fields[vcs]=vcsType", "fields[organization]=name", "fields[project]=name"];
 
 // Elide returns bare {id, type} for an included type without its own fields[] entry, so every include needs one.
 const pageQuery = (include: string, fields: string[]) => [`include=${include}`, ...fields].join("&");
@@ -108,9 +97,10 @@ const BASE_REQUEST: WorkspacePageRequest = {
   schedule: false,
 };
 
+// Jobs are loaded separately via server-side pagination (runService.ts) so large workspaces never
+// materialize their entire lifetime job history on every workspace load or 10s poll.
 const JOBS_REQUEST: WorkspacePageRequest = {
   ...BASE_REQUEST,
-  query: pageQuery(`job,${BASE_INCLUDE}`, [...BASE_FIELDS, JOB_FIELDS]),
   jobs: true,
 };
 
@@ -235,21 +225,6 @@ export async function setupWorkspaceIncludes(
         });
         break;
       }
-      case include.HISTORY: {
-        const historyVia = element.attributes?.via;
-        const isNonUi = historyVia && historyVia !== JobVia.Ui && historyVia !== "UI";
-        history.push({
-          id: element.id,
-          title: isNonUi
-            ? "Triggered via " + formatJobVia(historyVia)
-            : "Queue manually using " + getIaCNameById(data?.data?.attributes?.iacType),
-          relativeDate: relativeTime(element.attributes.createdDate),
-          createdDate: element.attributes.createdDate,
-          ...element.attributes,
-        });
-        break;
-      }
-
       case include.SCHEDULE:
         schedule.push({
           id: element.id,
@@ -319,21 +294,50 @@ export async function setupWorkspaceIncludes(
     setGlobalVariables([...globalVariables].sort(byKey));
     setGlobalEnvVariables([...globalEnvVariables].sort(byKey));
   }
-  if (request.jobs) {
+  if (request.jobs && jobs.length > 0) {
     setJobs(jobs);
   }
-  setHistory(history);
+  if (history.length > 0) {
+    setHistory(history);
+    const lastState = [...history].sort(
+      (a: FlatJobHistory, b: FlatJobHistory) => parseInt(b.jobReference) - parseInt(a.jobReference)
+    )[0];
+    syncLatestStatePreview(
+      lastState,
+      currentStateId,
+      setCurrentStateId,
+      axiosInstance,
+      setOutputs,
+      setResources,
+      organizationId,
+      workspaceId,
+      setContextState
+    );
+  }
   if (request.schedule) {
     setSchedule(schedule);
   }
+}
 
-  // set state data
-  const lastState = [...history].sort(
-    (a: FlatJobHistory, b: FlatJobHistory) => parseInt(b.jobReference) - parseInt(a.jobReference)
-  )[0];
-  // reload state only if there is a new version
-
-  if (currentStateId !== lastState?.id) {
+export function syncLatestStatePreview(
+  lastState: FlatJobHistory | null | undefined,
+  currentStateId: string,
+  setCurrentStateId: (val: string) => void,
+  axiosInstance: any,
+  setOutputs: (val: any[]) => void,
+  setResources: (val: any[]) => void,
+  organizationId: string,
+  workspaceId: string,
+  setContextState: (val: any) => void
+) {
+  if (!lastState) {
+    setCurrentStateId("");
+    setOutputs([]);
+    setResources([]);
+    setContextState(undefined);
+    return;
+  }
+  if (currentStateId !== lastState.id) {
     const url = `${apiUrl(
       ""
     )}/access-token/v1/teams/permissions/organization/${organizationId}/workspace/${workspaceId}`;
@@ -355,7 +359,7 @@ export async function setupWorkspaceIncludes(
         console.error("Failed to load workspace permissions for state:", err);
       });
   }
-  setCurrentStateId(lastState?.id);
+  setCurrentStateId(lastState.id);
 }
 
 export function loadState(
