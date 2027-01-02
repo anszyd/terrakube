@@ -15,7 +15,7 @@ import java.util.List;
 import java.util.UUID;
 
 @Include(rootLevel = false)
-@ReadPermission(expression = "team read history OR executor read history OR user is an executor service")
+@ReadPermission(expression = "user is a superuser OR history read filter")
 // History.output is a state URL the UI fetches with the user's token, so only the executor service and super
 // services may write it; per-job runner tokens may not. The executor daemon reads the state versions of the
 // workspace of its job, records one under the name of that job ("executor service create history") and never

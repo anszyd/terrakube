@@ -56,6 +56,23 @@ public final class RequestScopedMemo {
     }
 
     /**
+     * Evicts all memoized entries for {@code namespace} from the current request so subsequent
+     * checks in the same atomic/multi-operation request re-resolve freshly mutated grants.
+     */
+    public static void evict(String namespace) {
+        RequestAttributes attributes = RequestContextHolder.getRequestAttributes();
+        if (attributes == null) {
+            return;
+        }
+        String prefix = namespace + '#';
+        for (String name : attributes.getAttributeNames(RequestAttributes.SCOPE_REQUEST)) {
+            if (name.startsWith(prefix)) {
+                attributes.removeAttribute(name, RequestAttributes.SCOPE_REQUEST);
+            }
+        }
+    }
+
+    /**
      * Slot names flatten the key, so distinct keys can land on one name. The structured key is kept
      * beside the value and compared element-wise on read, so a collision re-loads rather than
      * handing back the other key's value.

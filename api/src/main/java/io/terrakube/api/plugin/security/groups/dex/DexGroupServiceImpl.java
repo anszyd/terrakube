@@ -2,6 +2,7 @@ package io.terrakube.api.plugin.security.groups.dex;
 
 import com.yahoo.elide.core.security.User;
 import io.terrakube.api.plugin.security.federated.FederatedLookupService;
+import io.terrakube.api.plugin.security.rbac.RequestWorkspaceAccessResolver;
 import io.terrakube.api.plugin.security.request.RequestScopedMemo;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -45,6 +46,9 @@ public class DexGroupServiceImpl implements GroupService {
     ProjectAccessRepository projectAccessRepository;
 
     FederatedLookupService federatedLookupService;
+
+    @Autowired(required = false)
+    RequestWorkspaceAccessResolver requestWorkspaceAccessResolver;
 
     private String instanceOwner;
 
@@ -177,32 +181,44 @@ public class DexGroupServiceImpl implements GroupService {
     @Override
     @SuppressWarnings("unchecked")
     public boolean isMemberWithLimitedAccessV2(User user, Organization organization){
-        List<String> groups = new ArrayList<>(getEffectiveGroups(user));
+        Set<String> groups = getEffectiveGroups(user);
         if (groups.isEmpty()) {
             log.debug("No groups found for user in workspace limited access check");
             return false;
         }
+        if (requestWorkspaceAccessResolver != null) {
+            return requestWorkspaceAccessResolver.resolve(groups)
+                    .orgsWithWorkspaceAccess()
+                    .contains(organization.getId());
+        }
+        List<String> groupList = new ArrayList<>(groups);
         Optional<List<Access>> accessList = RequestScopedMemo.memoize(
                 WORKSPACE_ACCESS_MEMO,
-                Arrays.asList(organization.getId(), groups),
-                () -> accessRepository.findAllByWorkspaceOrganizationIdAndNameIn(organization.getId(), groups));
-        log.debug("Groups Size: {}, IsPresent: {}, Group Access {}", groups.size(), accessList.isPresent(), accessList.map(l -> !l.isEmpty()).orElse(false));
+                Arrays.asList(organization.getId(), groupList),
+                () -> accessRepository.findAllByWorkspaceOrganizationIdAndNameIn(organization.getId(), groupList));
+        log.debug("Groups Size: {}, IsPresent: {}, Group Access {}", groupList.size(), accessList.isPresent(), accessList.map(l -> !l.isEmpty()).orElse(false));
         return accessList.map(l -> !l.isEmpty()).orElse(false);
     }
 
     @Override
     @SuppressWarnings("unchecked")
     public boolean isMemberWithProjectAccess(User user, Organization organization){
-        List<String> groups = new ArrayList<>(getEffectiveGroups(user));
+        Set<String> groups = getEffectiveGroups(user);
         if (groups.isEmpty()) {
             log.debug("No groups found for user in project access check");
             return false;
         }
+        if (requestWorkspaceAccessResolver != null) {
+            return requestWorkspaceAccessResolver.resolve(groups)
+                    .orgsWithProjectAccess()
+                    .contains(organization.getId());
+        }
+        List<String> groupList = new ArrayList<>(groups);
         Optional<List<ProjectAccess>> accessList = RequestScopedMemo.memoize(
                 PROJECT_ACCESS_MEMO,
-                Arrays.asList(organization.getId(), groups),
-                () -> projectAccessRepository.findAllByProjectOrganizationIdAndNameIn(organization.getId(), groups));
-        log.debug("ProjectAccess check - Groups Size: {}, IsPresent: {}, HasAccess: {}", groups.size(), accessList.isPresent(), accessList.map(l -> !l.isEmpty()).orElse(false));
+                Arrays.asList(organization.getId(), groupList),
+                () -> projectAccessRepository.findAllByProjectOrganizationIdAndNameIn(organization.getId(), groupList));
+        log.debug("ProjectAccess check - Groups Size: {}, IsPresent: {}, HasAccess: {}", groupList.size(), accessList.isPresent(), accessList.map(l -> !l.isEmpty()).orElse(false));
         return accessList.map(l -> !l.isEmpty()).orElse(false);
     }
 }

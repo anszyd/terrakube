@@ -98,14 +98,18 @@ public class RbacV2Service implements RbacService {
     }
 
     @Override
-    public boolean canManageState(Team team) {
-        String role = normalizeRole(team.getRole());
-        return switch (role) {
+    public boolean canManageState(String role, boolean manageState) {
+        return switch (normalizeRole(role)) {
             case ROLE_ADMIN, ROLE_WRITE -> true;
             case ROLE_PLAN, ROLE_READ -> false;
-            case ROLE_CUSTOM -> team.isManageState();
+            case ROLE_CUSTOM -> manageState;
             default -> false;
         };
+    }
+
+    @Override
+    public boolean canManageState(Team team) {
+        return canManageState(team.getRole(), team.isManageState());
     }
 
     @Override
@@ -194,13 +198,7 @@ public class RbacV2Service implements RbacService {
 
     @Override
     public boolean canManageState(Access access) {
-        String role = normalizeRole(access.getRole());
-        return switch (role) {
-            case ROLE_ADMIN, ROLE_WRITE -> true;
-            case ROLE_PLAN, ROLE_READ -> false;
-            case ROLE_CUSTOM -> access.isManageState();
-            default -> false;
-        };
+        return canManageState(access.getRole(), access.isManageState());
     }
 
     @Override
@@ -256,13 +254,7 @@ public class RbacV2Service implements RbacService {
 
     @Override
     public boolean canManageState(ProjectAccess access) {
-        String role = normalizeRole(access.getRole());
-        return switch (role) {
-            case ROLE_ADMIN, ROLE_WRITE -> true;
-            case ROLE_PLAN, ROLE_READ -> false;
-            case ROLE_CUSTOM -> access.isManageState();
-            default -> false;
-        };
+        return canManageState(access.getRole(), access.isManageState());
     }
 
     @Override

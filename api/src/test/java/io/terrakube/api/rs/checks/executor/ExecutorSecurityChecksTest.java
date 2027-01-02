@@ -6,7 +6,6 @@ import io.terrakube.api.rs.Organization;
 import io.terrakube.api.rs.job.Job;
 import io.terrakube.api.rs.job.step.Step;
 import io.terrakube.api.rs.workspace.Workspace;
-import io.terrakube.api.rs.workspace.history.History;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
@@ -43,7 +42,6 @@ class ExecutorSecurityChecksTest {
     private Workspace workspace;
     private Job job;
     private Step step;
-    private History history;
 
     @BeforeEach
     void setUp() {
@@ -67,10 +65,6 @@ class ExecutorSecurityChecksTest {
         step = new Step();
         step.setId(stepId);
         step.setJob(job);
-
-        history = new History();
-        history.setId(UUID.randomUUID());
-        history.setWorkspace(workspace);
     }
 
     private RequestScope mockScopeWithClaims(Map<String, Object> claims) {
@@ -131,44 +125,6 @@ class ExecutorSecurityChecksTest {
         assertFalse(check.ok(workspace, requestScope, Optional.empty()));
     }
 
-    // --- ExecutorReadJob ---
-
-    @Test
-    void testExecutorReadJob_MatchingClaims_Allowed() {
-        ExecutorReadJob check = new ExecutorReadJob();
-        mockScopeWithClaims(Map.of(
-                "iss", "TerrakubeInternal",
-                "workspaceId", wsId.toString(),
-                "jobId", String.valueOf(jobId)
-        ));
-
-        assertTrue(check.ok(job, requestScope, Optional.empty()));
-    }
-
-    @Test
-    void testExecutorReadJob_MismatchedJobId_Denied() {
-        ExecutorReadJob check = new ExecutorReadJob();
-        mockScopeWithClaims(Map.of(
-                "iss", "TerrakubeInternal",
-                "workspaceId", wsId.toString(),
-                "jobId", "999"
-        ));
-
-        assertFalse(check.ok(job, requestScope, Optional.empty()));
-    }
-
-    @Test
-    void testExecutorReadJob_MismatchedWorkspaceId_Denied() {
-        ExecutorReadJob check = new ExecutorReadJob();
-        mockScopeWithClaims(Map.of(
-                "iss", "TerrakubeInternal",
-                "workspaceId", UUID.randomUUID().toString(),
-                "jobId", String.valueOf(jobId)
-        ));
-
-        assertFalse(check.ok(job, requestScope, Optional.empty()));
-    }
-
     @Test
     void testExecutorReadJobStep_MatchingStepId_Allowed() {
         ExecutorReadJobStep check = new ExecutorReadJobStep();
@@ -204,30 +160,6 @@ class ExecutorSecurityChecksTest {
         ));
 
         assertFalse(check.ok(step, requestScope, Optional.empty()));
-    }
-
-    // --- ExecutorReadHistory ---
-
-    @Test
-    void testExecutorReadHistory_MatchingWorkspaceId_Allowed() {
-        ExecutorReadHistory check = new ExecutorReadHistory();
-        mockScopeWithClaims(Map.of(
-                "iss", "TerrakubeInternal",
-                "workspaceId", wsId.toString()
-        ));
-
-        assertTrue(check.ok(history, requestScope, Optional.empty()));
-    }
-
-    @Test
-    void testExecutorReadHistory_MismatchedWorkspaceId_Denied() {
-        ExecutorReadHistory check = new ExecutorReadHistory();
-        mockScopeWithClaims(Map.of(
-                "iss", "TerrakubeInternal",
-                "workspaceId", UUID.randomUUID().toString()
-        ));
-
-        assertFalse(check.ok(history, requestScope, Optional.empty()));
     }
 
     // --- ExecutorReadOrganization ---

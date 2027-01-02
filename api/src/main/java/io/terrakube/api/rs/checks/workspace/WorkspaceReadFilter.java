@@ -1,144 +1,205 @@
 package io.terrakube.api.rs.checks.workspace;
 
 import com.yahoo.elide.annotation.SecurityCheck;
-import com.yahoo.elide.core.Path;
 import com.yahoo.elide.core.filter.expression.AndFilterExpression;
 import com.yahoo.elide.core.filter.expression.FilterExpression;
-import com.yahoo.elide.core.filter.expression.OrFilterExpression;
-import com.yahoo.elide.core.filter.predicates.FilterPredicate;
 import com.yahoo.elide.core.filter.predicates.FalsePredicate;
-import com.yahoo.elide.core.filter.predicates.InInsensitivePredicate;
+import com.yahoo.elide.core.filter.predicates.FilterPredicate;
 import com.yahoo.elide.core.filter.predicates.InPredicate;
 import com.yahoo.elide.core.filter.predicates.IsNullPredicate;
 import com.yahoo.elide.core.security.RequestScope;
 import com.yahoo.elide.core.security.checks.FilterExpressionCheck;
 import com.yahoo.elide.core.type.Type;
 import io.terrakube.api.plugin.security.groups.GroupService;
-import io.terrakube.api.plugin.security.rbac.RbacService;
+import io.terrakube.api.plugin.security.rbac.RequestWorkspaceAccessResolver;
+import io.terrakube.api.plugin.security.rbac.RequestWorkspaceAccessResolver.ResolvedAccessScope;
 import io.terrakube.api.plugin.security.token.ExecutorServiceScope;
 import io.terrakube.api.plugin.security.token.InternalTokenClassifier;
 import io.terrakube.api.plugin.security.token.InternalTokenType;
 import io.terrakube.api.rs.workspace.Workspace;
-import lombok.AllArgsConstructor;
-
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.security.oauth2.server.resource.authentication.JwtAuthenticationToken;
 
+import java.util.ArrayList;
+import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
 
+import static io.terrakube.api.plugin.security.rbac.RequestWorkspaceAccessResolver.MAX_INLINED_IDS;
+import static io.terrakube.api.plugin.security.rbac.RequestWorkspaceAccessResolver.chunkedInGroups;
+import static io.terrakube.api.plugin.security.rbac.RequestWorkspaceAccessResolver.extractId;
+import static io.terrakube.api.plugin.security.rbac.RequestWorkspaceAccessResolver.fieldPath;
+import static io.terrakube.api.plugin.security.rbac.RequestWorkspaceAccessResolver.orAll;
+import static io.terrakube.api.plugin.security.rbac.RequestWorkspaceAccessResolver.parseUuid;
+import static io.terrakube.api.plugin.security.rbac.RequestWorkspaceAccessResolver.roleOrCustomFlagExpr;
+
 @SecurityCheck(WorkspaceReadFilter.RULE)
-@AllArgsConstructor
 public class WorkspaceReadFilter extends FilterExpressionCheck<Workspace> {
 
     public static final String RULE = "workspace read filter";
 
     private final GroupService groupService;
-    private final RbacService rbacService;
     private final ExecutorServiceScope executorServiceScope;
+    private final RequestWorkspaceAccessResolver accessResolver;
+    private final int maxInlinedIds;
+
+    @Autowired
+    public WorkspaceReadFilter(
+            GroupService groupService,
+            ExecutorServiceScope executorServiceScope,
+            RequestWorkspaceAccessResolver accessResolver) {
+        this(groupService, executorServiceScope, accessResolver, MAX_INLINED_IDS);
+    }
+
+    public WorkspaceReadFilter(
+            GroupService groupService,
+            ExecutorServiceScope executorServiceScope,
+            RequestWorkspaceAccessResolver accessResolver,
+            int maxInlinedIds) {
+        this.groupService = groupService;
+        this.executorServiceScope = executorServiceScope;
+        this.accessResolver = accessResolver;
+        this.maxInlinedIds = maxInlinedIds;
+    }
 
     @Override
     public FilterExpression getFilterExpression(Type<?> entityClass, RequestScope requestScope) {
-        if (requestScope.getUser() != null && requestScope.getUser().getPrincipal() instanceof JwtAuthenticationToken jwt) {
-            Map<String, Object> claims = jwt.getTokenAttributes();
-            InternalTokenType tokenType = InternalTokenClassifier.classify(claims);
-            if (tokenType == InternalTokenType.WORKSPACE_EXECUTOR) {
-                try {
-                    UUID wsId = UUID.fromString(claims.get("workspaceId").toString());
-                    return new InPredicate(path(entityClass, requestScope, "id"), wsId);
-                } catch (IllegalArgumentException e) {
-                    return new FalsePredicate(path(entityClass, requestScope, "id"));
-                }
-            }
-            // The executor daemon reads the workspace of the job its token names, and no other. It is decided
-            // here, as a filter, and not by a check of its own next to this one in the read permission: any
-            // check that needs the loaded row would stop Elide from paginating workspaces for everyone.
-            if (tokenType == InternalTokenType.EXECUTOR_SERVICE) {
-                return executorServiceScope.boundJob(claims)
-                        .map(job -> job.getWorkspace())
-                        .map(Workspace::getId)
-                        .<FilterExpression>map(id -> new InPredicate(path(entityClass, requestScope, "id"), id))
-                        .orElseGet(() -> new FalsePredicate(path(entityClass, requestScope, "id")));
-            }
-            // Every other internal token is in no team: this filter shows it nothing
-            if (tokenType != InternalTokenType.NOT_INTERNAL) {
-                return new FalsePredicate(path(entityClass, requestScope, "id"));
-            }
+        if (requestScope == null || requestScope.getUser() == null
+                || !(requestScope.getUser().getPrincipal() instanceof JwtAuthenticationToken jwt)) {
+            return new FalsePredicate(fieldPath(entityClass, requestScope, "id"));
+        }
+        Map<String, Object> claims = jwt.getTokenAttributes();
+        InternalTokenType tokenType = InternalTokenClassifier.classify(claims);
+        if (tokenType == InternalTokenType.WORKSPACE_EXECUTOR) {
+            return executorFilter(entityClass, requestScope, claims);
+        }
+        if (tokenType == InternalTokenType.EXECUTOR_SERVICE) {
+            return executorServiceScope.boundJob(claims)
+                    .map(job -> job.getWorkspace())
+                    .map(Workspace::getId)
+                    .<FilterExpression>map(id -> new InPredicate(fieldPath(entityClass, requestScope, "id"), id))
+                    .orElseGet(() -> new FalsePredicate(fieldPath(entityClass, requestScope, "id")));
+        }
+        if (tokenType != InternalTokenType.NOT_INTERNAL) {
+            return new FalsePredicate(fieldPath(entityClass, requestScope, "id"));
         }
 
-        Object[] groups = groupService.getEffectiveGroups(requestScope.getUser()).toArray();
-        if (groups.length == 0) {
-            return new FalsePredicate(path(entityClass, requestScope, "id"));
+        Set<String> groups = groupService.getEffectiveGroups(requestScope.getUser());
+        if (groups == null || groups.isEmpty()) {
+            return new FalsePredicate(fieldPath(entityClass, requestScope, "id"));
         }
 
-        FilterExpression organizationAccess = new AndFilterExpression(
-                new InPredicate(path(entityClass, requestScope, "organization.team.name"), groups),
-                new OrFilterExpression(
-                        new IsNullPredicate(path(entityClass, requestScope, "project.id")),
-                        canManageWorkspace(entityClass, requestScope, "organization.team")));
-        FilterExpression projectAccess =
-                new InPredicate(path(entityClass, requestScope, "project.projectAccess.name"), groups);
-        // Any workspace-level access grant (read, plan, write, admin, custom) can view the workspace.
-        FilterExpression workspaceAccess = new InPredicate(path(entityClass, requestScope, "access.name"), groups);
+        ResolvedAccessScope access = accessResolver.resolve(groups);
+        List<FilterExpression> branches = new ArrayList<>();
 
-        return new OrFilterExpression(organizationAccess, new OrFilterExpression(projectAccess, workspaceAccess));
+        if (access.fullOrgIds().size() > maxInlinedIds) {
+            branches.add(roleOrCustomFlagExpr(entityClass, requestScope, "organization.team", groups, "manageWorkspace"));
+        } else if (!access.fullOrgIds().isEmpty()) {
+            branches.add(new InPredicate(fieldPath(entityClass, requestScope, "organization.id"),
+                    access.fullOrgIds().toArray()));
+        }
+
+        if (access.unassignedOrgIds().size() > maxInlinedIds) {
+            branches.add(new AndFilterExpression(
+                    chunkedInGroups(fieldPath(entityClass, requestScope, "organization.team.name"), groups),
+                    new IsNullPredicate(fieldPath(entityClass, requestScope, "project.id"))));
+        } else if (!access.unassignedOrgIds().isEmpty()) {
+            branches.add(new AndFilterExpression(
+                    new InPredicate(fieldPath(entityClass, requestScope, "organization.id"),
+                            access.unassignedOrgIds().toArray()),
+                    new IsNullPredicate(fieldPath(entityClass, requestScope, "project.id"))));
+        }
+
+        if (access.projectIds().size() > maxInlinedIds) {
+            branches.add(chunkedInGroups(fieldPath(entityClass, requestScope, "project.projectAccess.name"), groups));
+        } else if (!access.projectIds().isEmpty()) {
+            branches.add(new InPredicate(fieldPath(entityClass, requestScope, "project.id"),
+                    access.projectIds().toArray()));
+        }
+
+        if (access.workspaceIds().size() > maxInlinedIds) {
+            branches.add(chunkedInGroups(fieldPath(entityClass, requestScope, "access.name"), groups));
+        } else if (!access.workspaceIds().isEmpty()) {
+            branches.add(new InPredicate(fieldPath(entityClass, requestScope, "id"),
+                    access.workspaceIds().toArray()));
+        }
+
+        return orAll(branches, fieldPath(entityClass, requestScope, "id"));
     }
 
     @Override
     public boolean applyPredicateToObject(
             Workspace workspace, FilterPredicate predicate, RequestScope requestScope) {
-        if (requestScope.getUser() != null && requestScope.getUser().getPrincipal() instanceof JwtAuthenticationToken jwt) {
-            Map<String, Object> claims = jwt.getTokenAttributes();
-            InternalTokenType tokenType = InternalTokenClassifier.classify(claims);
-            if (tokenType == InternalTokenType.WORKSPACE_EXECUTOR) {
-                try {
-                    UUID wsId = UUID.fromString(claims.get("workspaceId").toString());
-                    return workspace.getId() != null && workspace.getId().equals(wsId);
-                } catch (IllegalArgumentException e) {
-                    return false;
-                }
+        if (workspace == null || requestScope == null || requestScope.getUser() == null
+                || !(requestScope.getUser().getPrincipal() instanceof JwtAuthenticationToken jwt)) {
+            return false;
+        }
+        Map<String, Object> claims = jwt.getTokenAttributes();
+        InternalTokenType tokenType = InternalTokenClassifier.classify(claims);
+        if (tokenType == InternalTokenType.WORKSPACE_EXECUTOR) {
+            return executorMatchesWorkspace(workspace, claims);
+        }
+        if (tokenType == InternalTokenType.EXECUTOR_SERVICE) {
+            return executorServiceScope.coversWorkspace(claims, workspace.getId());
+        }
+        if (tokenType != InternalTokenType.NOT_INTERNAL) {
+            return false;
+        }
+
+        Set<String> groups = groupService.getEffectiveGroups(requestScope.getUser());
+        if (groups == null || groups.isEmpty()) {
+            return false;
+        }
+
+        ResolvedAccessScope access = accessResolver.resolve(groups);
+        UUID wsId = workspace.getId();
+        UUID orgId = extractId(workspace.getOrganization(), () -> workspace.getOrganization().getId());
+        UUID projId = extractId(workspace.getProject(), () -> workspace.getProject().getId());
+
+        if (orgId != null && access.fullOrgIds().contains(orgId)) {
+            return true;
+        }
+        if (orgId != null && projId == null && access.unassignedOrgIds().contains(orgId)) {
+            return true;
+        }
+        if (projId != null && access.projectIds().contains(projId)) {
+            return true;
+        }
+        return wsId != null && access.workspaceIds().contains(wsId);
+    }
+
+    private static FilterExpression executorFilter(Type<?> entityClass, RequestScope requestScope, Map<String, Object> claims) {
+        UUID wsId = parseUuid(claims.get("workspaceId"));
+        if (wsId == null) {
+            return new FalsePredicate(fieldPath(entityClass, requestScope, "id"));
+        }
+        FilterExpression expr = new InPredicate(fieldPath(entityClass, requestScope, "id"), wsId);
+        Object orgIdClaim = claims.get("organizationId");
+        if (orgIdClaim != null) {
+            UUID orgId = parseUuid(orgIdClaim);
+            if (orgId == null) {
+                return new FalsePredicate(fieldPath(entityClass, requestScope, "id"));
             }
-            if (tokenType == InternalTokenType.EXECUTOR_SERVICE) {
-                return executorServiceScope.coversWorkspace(claims, workspace);
-            }
-            if (tokenType != InternalTokenType.NOT_INTERNAL) {
+            expr = new AndFilterExpression(expr,
+                    new InPredicate(fieldPath(entityClass, requestScope, "organization.id"), orgId));
+        }
+        return expr;
+    }
+
+    private static boolean executorMatchesWorkspace(Workspace workspace, Map<String, Object> claims) {
+        UUID wsId = parseUuid(claims.get("workspaceId"));
+        if (wsId == null || !wsId.equals(workspace.getId())) {
+            return false;
+        }
+        Object orgIdClaim = claims.get("organizationId");
+        if (orgIdClaim != null) {
+            UUID expectedOrgId = parseUuid(orgIdClaim);
+            UUID actualOrgId = extractId(workspace.getOrganization(), () -> workspace.getOrganization().getId());
+            if (expectedOrgId == null || !expectedOrgId.equals(actualOrgId)) {
                 return false;
             }
         }
-
-        // Single-resource checks cannot traverse relations hidden by Elide security.
-        Set<String> groups = groupService.getEffectiveGroups(requestScope.getUser());
-        if (groups.isEmpty()) {
-            return false;
-        }
-        boolean organizationAccess = workspace.getOrganization() != null
-                && workspace.getOrganization().getTeam() != null
-                && workspace.getOrganization().getTeam().stream().anyMatch(team ->
-                        groups.contains(team.getName())
-                                && (workspace.getProject() == null || rbacService.canManageWorkspace(team)));
-        boolean projectAccess = workspace.getProject() != null
-                && workspace.getProject().getProjectAccess() != null
-                && workspace.getProject().getProjectAccess().stream()
-                        .anyMatch(access -> groups.contains(access.getName()));
-        boolean workspaceAccess = workspace.getAccess() != null
-                && workspace.getAccess().stream().anyMatch(access -> groups.contains(access.getName()));
-        return organizationAccess || projectAccess || workspaceAccess;
-    }
-
-    private FilterExpression canManageWorkspace(Type<?> entityClass, RequestScope requestScope, String relation) {
-        Path role = path(entityClass, requestScope, relation + ".role");
-        FilterExpression customRole = new OrFilterExpression(
-                new InInsensitivePredicate(role, "", "custom"),
-                new IsNullPredicate(role));
-        return new OrFilterExpression(
-                new InInsensitivePredicate(role, "admin", "write"),
-                new AndFilterExpression(
-                        customRole,
-                        // TruePredicate renders as "(1 = 1)" and ignores its path, so compare the column explicitly.
-                        new InPredicate(path(entityClass, requestScope, relation + ".manageWorkspace"), true)));
-    }
-
-    private Path path(Type<?> entityClass, RequestScope requestScope, String field) {
-        return new Path(entityClass, coreScope(requestScope).getDictionary(), field);
+        return true;
     }
 }

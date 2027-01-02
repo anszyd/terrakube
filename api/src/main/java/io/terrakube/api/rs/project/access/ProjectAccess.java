@@ -5,6 +5,7 @@ import com.yahoo.elide.annotation.DeletePermission;
 import com.yahoo.elide.annotation.Include;
 import com.yahoo.elide.annotation.ReadPermission;
 import com.yahoo.elide.annotation.UpdatePermission;
+import io.terrakube.api.plugin.security.rbac.RbacGrantCacheInvalidationListener;
 import jakarta.persistence.*;
 import lombok.Getter;
 import lombok.Setter;
@@ -22,6 +23,7 @@ import java.util.UUID;
 @Getter
 @Setter
 @Entity(name = "project_access")
+@EntityListeners(RbacGrantCacheInvalidationListener.class)
 public class ProjectAccess {
 
     @Id
