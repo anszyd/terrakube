@@ -2,8 +2,25 @@ package io.terrakube.api;
 
 import io.terrakube.api.plugin.announcement.PublicAnnouncementCacheService;
 import io.terrakube.api.plugin.scheduler.drift.DriftCheckService;
+import io.terrakube.api.plugin.scheduler.inactive.InactiveJobs;
+import io.terrakube.api.plugin.scheduler.inactive.InactiveJobsProperties;
 import io.terrakube.api.plugin.scheduler.job.tcl.TclService;
 import io.terrakube.api.plugin.scheduler.module.ModuleRefreshPoller;
+import io.terrakube.api.plugin.scheduler.spool.SpoolRecoveryService;
+import io.terrakube.api.plugin.scheduler.webhook.RepoWebhookSyncScheduler;
+import io.terrakube.api.plugin.security.state.StateService;
+import io.terrakube.api.plugin.vcs.WebhookService;
+import io.terrakube.api.plugin.vcs.provider.github.GitHubWebhookService;
+import io.terrakube.api.rs.hooks.webhook.WebhookEventManageHook;
+import io.terrakube.api.rs.hooks.webhook.WebhookManageHook;
+import io.terrakube.api.rs.webhook.Webhook;
+import io.terrakube.api.rs.webhook.WebhookEvent;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
+import org.quartz.JobExecutionContext;
+import org.quartz.Scheduler;
+import org.springframework.beans.factory.config.AutowireCapableBeanFactory;
+import org.springframework.test.util.ReflectionTestUtils;
 import io.terrakube.api.plugin.token.login.CliAuthSessionCleanupTask;
 import io.terrakube.api.plugin.vcs.provider.azdevops.AzDevOpsPollingService;
 import io.terrakube.api.repository.SshRepository;
@@ -20,7 +37,10 @@ import io.terrakube.api.rs.vcs.Vcs;
 import io.terrakube.api.rs.vcs.VcsConnectionType;
 import io.terrakube.api.rs.vcs.VcsStatus;
 import io.terrakube.api.rs.vcs.VcsType;
+import io.terrakube.api.rs.team.Team;
+import io.terrakube.api.rs.template.Template;
 import io.terrakube.api.rs.workspace.Workspace;
+import org.springframework.jdbc.core.JdbcTemplate;
 import org.hibernate.Hibernate;
 import org.hibernate.resource.jdbc.spi.StatementInspector;
 import org.junit.jupiter.api.AfterEach;
@@ -69,9 +89,21 @@ class LazyAssociationQueryTests extends ServerApplicationTests {
     private SshRepository sshRepository;
 
     @Autowired
+    private JdbcTemplate jdbcTemplate;
+
+    @Autowired
     private DriftCheckService driftCheckService;
     @Autowired
     private TclService tclService;
+
+    @Autowired
+    private StateService stateService;
+
+    @Autowired
+    private SpoolRecoveryService spoolRecoveryService;
+
+    @Autowired
+    private AutowireCapableBeanFactory beanFactory;
 
     @TestConfiguration(proxyBeanMethods = false)
     static class InspectorConfiguration {
@@ -128,6 +160,8 @@ class LazyAssociationQueryTests extends ServerApplicationTests {
     private final List<Vcs> seededVcs = new ArrayList<>();
     private final List<Ssh> seededSsh = new ArrayList<>();
     private final List<Agent> seededAgents = new ArrayList<>();
+    private final List<Template> seededTemplates = new ArrayList<>();
+    private final List<Team> seededTeams = new ArrayList<>();
 
     @BeforeEach
     void setup() {
@@ -144,10 +178,21 @@ class LazyAssociationQueryTests extends ServerApplicationTests {
         }
         stepRepository.deleteAll(seededSteps);
         seededSteps.clear();
-        jobRepository.deleteAll(seededJobs);
+        for (Job j : seededJobs) {
+            jdbcTemplate.update("DELETE FROM step WHERE job_id = ?", j.getId());
+            jdbcTemplate.update("DELETE FROM job WHERE id = ?", j.getId());
+        }
         seededJobs.clear();
+        for (Workspace ws : seededWorkspaces) {
+            jdbcTemplate.update("DELETE FROM step WHERE job_id IN (SELECT id FROM job WHERE workspace_id = ?)", ws.getId());
+            jdbcTemplate.update("DELETE FROM job WHERE workspace_id = ?", ws.getId());
+        }
         workspaceRepository.deleteAll(seededWorkspaces);
         seededWorkspaces.clear();
+        templateRepository.deleteAll(seededTemplates);
+        seededTemplates.clear();
+        teamRepository.deleteAll(seededTeams);
+        seededTeams.clear();
         projectRepository.deleteAll(seededProjects);
         seededProjects.clear();
         vcsRepository.deleteAll(seededVcs);
@@ -327,7 +372,7 @@ class LazyAssociationQueryTests extends ServerApplicationTests {
         Fixture f = seedFullGraph();
         String token = generatePAT("TERRAKUBE_ADMIN");
 
-        String query = """
+        String richQuery = """
                 {
                   organization(ids: ["%s"]) {
                     edges {
@@ -368,7 +413,7 @@ class LazyAssociationQueryTests extends ServerApplicationTests {
 
         given()
                 .headers("Authorization", "Bearer " + token, "Content-Type", "application/json")
-                .body(Map.of("query", query))
+                .body(Map.of("query", richQuery))
                 .when()
                 .post("/graphql/api/v1")
                 .then()
@@ -400,13 +445,8 @@ class LazyAssociationQueryTests extends ServerApplicationTests {
                         equalTo(String.valueOf(f.job().getId())))
                 .body("data.organization.edges[0].node.workspace.edges[0].node.job.edges[0].node.step.edges[0].node.job.edges[0].node.status",
                         equalTo("completed"));
-    }
 
-    @Test
-    void graphQlIdOnlyQueryOnLazyAssociationsNeverReturnsLiteralNull() {
-        Fixture f = seedFullGraph();
-        String token = generatePAT("TERRAKUBE_ADMIN");
-        String query = """
+        String idOnlyQuery = """
                 { organization(ids: ["%s"]) { edges { node {
                   id defaultAgent { edges { node { id } } }
                   workspace(ids: ["%s"]) { edges { node {
@@ -417,7 +457,7 @@ class LazyAssociationQueryTests extends ServerApplicationTests {
                 } } } }
                 """.formatted(ORGANIZATION_ID, f.workspace().getId(), f.job().getId());
         given().headers("Authorization", "Bearer " + token, "Content-Type", "application/json")
-                .body(Map.of("query", query)).when().post("/graphql/api/v1").then().log().ifValidationFails()
+                .body(Map.of("query", idOnlyQuery)).when().post("/graphql/api/v1").then().log().ifValidationFails()
                 .statusCode(HttpStatus.OK.value())
                 .body("data.organization.edges[0].node.defaultAgent.edges[0].node.id", equalTo(f.orgAgent().getId().toString()))
                 .body("data.organization.edges[0].node.workspace.edges[0].node.project.edges[0].node.id", equalTo(f.project().getId().toString()))
@@ -425,6 +465,177 @@ class LazyAssociationQueryTests extends ServerApplicationTests {
                 .body("data.organization.edges[0].node.workspace.edges[0].node.ssh.edges[0].node.id", equalTo(f.ssh().getId().toString()))
                 .body("data.organization.edges[0].node.workspace.edges[0].node.agent.edges[0].node.id", equalTo(f.wsAgent().getId().toString()))
                 .body("data.organization.edges[0].node.workspace.edges[0].node.job.edges[0].node.step.edges[0].node.job.edges[0].node.id", equalTo(String.valueOf(f.job().getId())));
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {
+            "/api/v1/organization/%s/job",
+            "/api/v1/organization/%s/workspace/%s/job",
+            "/api/v1/organization/%s/job?include=workspace"
+    })
+    void postJobNeverHydratesOrganizationOrWorkspaceJobCollections(String pathTemplate) {
+        Fixture f = seedFullGraph();
+        Team planner = new Team();
+        planner.setName("JOB_PERF_" + UUID.randomUUID().toString().replace("-", "").substring(0, 12));
+        planner.setOrganization(f.org());
+        planner.setRole("admin");
+        planner.setPlanJob(true);
+        planner.setApproveJob(true);
+        planner.setDestroyJob(true);
+        planner.setManageJob(true);
+        planner.setManageWorkspace(true);
+        planner.setManageState(true);
+        planner.setManageCollection(true);
+        planner.setManageModule(true);
+        planner.setManageProvider(true);
+        planner.setManageVcs(true);
+        planner.setManageTemplate(true);
+        planner.setManagePolicies(true);
+        planner = teamRepository.save(planner);
+        seededTeams.add(planner);
+        Template template = new Template();
+        template.setName("job-create-tpl-" + UUID.randomUUID());
+        template.setTcl(java.util.Base64.getEncoder().encodeToString(
+                "flow:\n  - type: \"terraformPlan\"\n    step: 100\n".getBytes(java.nio.charset.StandardCharsets.UTF_8)));
+        template.setOrganization(f.org());
+        template = templateRepository.save(template);
+        seededTemplates.add(template);
+        String token = generatePAT(planner.getName());
+        for (int i = 0; i < 4; i++) {
+            Job hist = new Job();
+            hist.setOrganization(f.org());
+            hist.setWorkspace(f.workspace());
+            hist.setStatus(JobStatus.completed);
+            seededJobs.add(jobRepository.save(hist));
+        }
+
+        String path = pathTemplate.contains("%s/workspace/%s")
+                ? pathTemplate.formatted(ORGANIZATION_ID, f.workspace().getId())
+                : pathTemplate.formatted(ORGANIZATION_ID);
+        Map<String, Object> relationships = pathTemplate.contains("%s/workspace/%s")
+                ? Map.of(
+                        "organization", Map.of("data", Map.of("type", "organization", "id", ORGANIZATION_ID)),
+                        "workspace", Map.of("data", Map.of("type", "workspace", "id", f.workspace().getId().toString())))
+                : Map.of("workspace", Map.of("data", Map.of("type", "workspace", "id", f.workspace().getId().toString())));
+        Map<String, Object> body = Map.of("data", Map.of(
+                "type", "job",
+                "attributes", Map.of("templateReference", template.getId().toString()),
+                "relationships", relationships));
+
+        sqlRecorder.start();
+        Integer createdId;
+        List<String> sqls;
+        try {
+            var response = given()
+                    .headers("Authorization", "Bearer " + token, "Content-Type", "application/vnd.api+json")
+                    .body(body)
+                    .when()
+                    .post(path)
+                    .then()
+                    .log().ifValidationFails()
+                    .statusCode(HttpStatus.CREATED.value())
+                    .body("data.relationships.workspace.data.id", equalTo(f.workspace().getId().toString()))
+                    .body("data.relationships.organization.data.id", equalTo(ORGANIZATION_ID));
+            createdId = Integer.valueOf(response.extract().path("data.id"));
+        } finally {
+            sqls = sqlRecorder.stopAndGet();
+        }
+        jobRepository.findById(createdId).ifPresent(seededJobs::add);
+
+        assertThat(sqls.stream().map(String::toLowerCase).toList())
+                .as("POST %s must never hydrate Organization.job or Workspace.job", path)
+                .noneMatch(sql -> sql.startsWith("select") && sql.contains(" from job ")
+                        && (sql.contains("organization_id=") || sql.contains("workspace_id=")));
+    }
+
+    @Test
+    void lazyProxyRegressionsInStateServiceSpoolRecoveryAndWebhookHooksAreFixed() {
+        Fixture f = seedFullGraph();
+
+        // 1. StateService.isStepWriteAuthorized returns false (not EntityNotFoundException) for soft-deleted Job.
+        Job softDeleted = new Job();
+        softDeleted.setOrganization(f.org());
+        softDeleted.setWorkspace(f.workspace());
+        softDeleted.setStatus(JobStatus.completed);
+        softDeleted.setDeleted(true);
+        softDeleted = jobRepository.save(softDeleted);
+        Step orphanStep = new Step();
+        orphanStep.setJob(softDeleted);
+        orphanStep.setName("terraformApply");
+        orphanStep.setStatus(JobStatus.completed);
+        orphanStep.setStepNumber(100);
+        orphanStep = stepRepository.save(orphanStep);
+        assertThat(stateService.isStepWriteAuthorized(orphanStep.getId())).isFalse();
+        stepRepository.deleteById(orphanStep.getId());
+        jdbcTemplate.update("DELETE FROM job WHERE id = ?", softDeleted.getId());
+
+        // 2. SpoolRecoveryService.recoverStep reloads uninitialized Step.job proxy via findByIdWithJob.
+        Step detachedStep = stepRepository.findByJobId(f.job().getId()).getFirst();
+        assertThat(Hibernate.isInitialized(detachedStep.getJob())).isFalse();
+        assertThat(spoolRecoveryService.recoverStep(detachedStep)).isFalse();
+
+        // 3. WebhookEventManageHook and WebhookManageHook DELETE hydrate detached Workspace.vcs proxies.
+        Workspace detachedWs = workspaceRepository.findById(f.workspace().getId()).orElseThrow();
+        assertThat(Hibernate.isInitialized(detachedWs.getVcs())).isFalse();
+        Webhook wh = new Webhook();
+        wh.setId(UUID.randomUUID());
+        wh.setWorkspace(detachedWs);
+        wh.setMigratedV2(true);
+        WebhookEvent event = new WebhookEvent();
+        event.setWebhook(wh);
+
+        RepoWebhookSyncScheduler syncScheduler = org.mockito.Mockito.mock(RepoWebhookSyncScheduler.class);
+        WebhookEventManageHook eventHook = new WebhookEventManageHook();
+        beanFactory.autowireBean(eventHook);
+        ReflectionTestUtils.setField(eventHook, "repoWebhookSyncScheduler", syncScheduler);
+        eventHook.execute(com.yahoo.elide.annotation.LifeCycleHookBinding.Operation.CREATE,
+                com.yahoo.elide.annotation.LifeCycleHookBinding.TransactionPhase.POSTCOMMIT,
+                event, null, java.util.Optional.empty());
+        org.mockito.Mockito.verify(syncScheduler).scheduleSync(org.mockito.ArgumentMatchers.anyString(),
+                org.mockito.ArgumentMatchers.eq(detachedWs.getId().toString()));
+
+        WebhookManageHook manageHook = new WebhookManageHook();
+        beanFactory.autowireBean(manageHook);
+        ReflectionTestUtils.setField(manageHook, "repoWebhookSyncScheduler", syncScheduler);
+        ReflectionTestUtils.setField(manageHook, "webhookService", org.mockito.Mockito.mock(WebhookService.class));
+        manageHook.execute(com.yahoo.elide.annotation.LifeCycleHookBinding.Operation.DELETE,
+                com.yahoo.elide.annotation.LifeCycleHookBinding.TransactionPhase.POSTCOMMIT,
+                wh, null, java.util.Optional.empty());
+        org.mockito.Mockito.verify(syncScheduler, org.mockito.Mockito.times(2))
+                .scheduleSync(org.mockito.ArgumentMatchers.anyString(),
+                        org.mockito.ArgumentMatchers.eq(detachedWs.getId().toString()));
+
+        // 4. InactiveJobs hydrates detached Workspace.vcs before invoking VCS commit status update.
+        Job detachedJob = jobRepository.findById(f.job().getId()).orElseThrow();
+        detachedJob.setStatus(JobStatus.pending);
+        detachedJob.setVia(JobVia.GITHUB.getValue());
+        detachedJob.setCreatedDate(new java.util.Date(System.currentTimeMillis() - 10 * 3600_000L));
+        assertThat(Hibernate.isInitialized(detachedJob.getWorkspace().getVcs())).isFalse();
+        GitHubWebhookService ghMock = org.mockito.Mockito.mock(GitHubWebhookService.class);
+        JobExecutionContext ctxMock = org.mockito.Mockito.mock(JobExecutionContext.class);
+        Scheduler schedulerMock = org.mockito.Mockito.mock(Scheduler.class);
+        when(ctxMock.getScheduler()).thenReturn(schedulerMock);
+        InactiveJobs inactiveJobs = new InactiveJobs(
+                org.mockito.Mockito.mock(io.terrakube.api.plugin.vcs.provider.gitlab.GitLabWebhookService.class),
+                jobRepository,
+                org.mockito.Mockito.mock(io.terrakube.api.plugin.metrics.JobOutcomeMetrics.class),
+                redisTemplate,
+                ghMock,
+                org.mockito.Mockito.mock(io.terrakube.api.plugin.vcs.provider.azdevops.AzDevOpsWebhookService.class),
+                stepRepository,
+                new InactiveJobsProperties(),
+                org.mockito.Mockito.mock(io.terrakube.api.plugin.scheduler.JobStatusChangeService.class),
+                null);
+        // Directly invoke closeExpiredJob to verify lazy VCS hydration without Redis lease setup.
+        org.springframework.util.ReflectionUtils.doWithMethods(InactiveJobs.class, m -> {
+            if ("closeExpiredJob".equals(m.getName())) {
+                m.setAccessible(true);
+                org.springframework.util.ReflectionUtils.invokeMethod(m, inactiveJobs,
+                        detachedJob, new InactiveJobsProperties.Expiry(JobStatus.failed, "timeout"), ctxMock);
+            }
+        });
+        org.mockito.Mockito.verify(ghMock).sendCommitStatus(org.mockito.ArgumentMatchers.any(Job.class),
+                org.mockito.ArgumentMatchers.eq(JobStatus.failed), org.mockito.ArgumentMatchers.isNull());
     }
 
     @Test

@@ -63,7 +63,7 @@ public class ProjectDefaultTagService {
         for (ProjectTag projectTag : defaults) {
             if (!existing.contains(projectTag.getTagId())) {
                 workspaceTagRepository.save(projectTag.copyTo(workspace));
-                log.debug("Copied tag {} from project {} onto workspace {}", projectTag.getTagId(), project.getName(),
+                log.debug("Copied tag {} from project {} onto workspace {}", projectTag.getTagId(), project.getId(),
                         workspace.getName());
             }
         }

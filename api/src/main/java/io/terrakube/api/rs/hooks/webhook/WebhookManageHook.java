@@ -2,6 +2,7 @@ package io.terrakube.api.rs.hooks.webhook;
 
 import java.util.Optional;
 
+import org.hibernate.Hibernate;
 import org.springframework.http.HttpStatus;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.web.client.HttpClientErrorException;
@@ -13,9 +14,11 @@ import io.terrakube.api.plugin.vcs.provider.azdevops.AzDevOpsWebhookService;
 import io.terrakube.api.plugin.vcs.provider.bitbucket.BitBucketWebhookService;
 import io.terrakube.api.plugin.vcs.provider.github.GitHubWebhookService;
 import io.terrakube.api.plugin.vcs.provider.gitlab.GitLabWebhookService;
+import io.terrakube.api.repository.WorkspaceRepository;
 import io.terrakube.api.rs.vcs.VcsType;
 import io.terrakube.api.rs.webhook.Webhook;
 import io.terrakube.api.rs.webhook.WebhookEvent;
+import io.terrakube.api.rs.workspace.Workspace;
 
 import com.yahoo.elide.annotation.LifeCycleHookBinding.Operation;
 import com.yahoo.elide.annotation.LifeCycleHookBinding.TransactionPhase;
@@ -47,6 +50,9 @@ public class WebhookManageHook implements LifeCycleHook<Webhook> {
 
     @Autowired
     WebhookProperties webhookProperties;
+
+    @Autowired(required = false)
+    WorkspaceRepository workspaceRepository;
 
     @Override
     public void execute(Operation operation, TransactionPhase phase, Webhook elideEntity, RequestScope requestScope,
@@ -120,6 +126,7 @@ public class WebhookManageHook implements LifeCycleHook<Webhook> {
                 switch (phase) {
                     case POSTCOMMIT:
                         try {
+                            hydrateWorkspaceVcs(elideEntity);
                             if (isMigratedV2Shared(elideEntity)) {
                                 scheduleSync(elideEntity);
                             } else {
@@ -137,6 +144,17 @@ public class WebhookManageHook implements LifeCycleHook<Webhook> {
                 break;
             default:
                 break;
+        }
+    }
+
+    private void hydrateWorkspaceVcs(Webhook elideEntity) {
+        Workspace workspace = elideEntity.getWorkspace();
+        if (workspace != null
+                && workspace.getVcs() != null
+                && !Hibernate.isInitialized(workspace.getVcs())
+                && workspaceRepository != null
+                && workspace.getId() != null) {
+            workspaceRepository.findByIdWithVcs(workspace.getId()).ifPresent(elideEntity::setWorkspace);
         }
     }
 

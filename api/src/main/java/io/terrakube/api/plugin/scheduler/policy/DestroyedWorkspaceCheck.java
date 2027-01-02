@@ -28,9 +28,10 @@ class DestroyedWorkspaceCheck {
         try {
             // A manual reevaluation may now be the latest job, still referencing the destroy plan.
             if (completed.getEvaluationSourceStep() != null) {
-                var source = steps.findById(UUID.fromString(completed.getEvaluationSourceStep())).orElseThrow();
+                var source = steps.findByIdWithJob(UUID.fromString(completed.getEvaluationSourceStep())).orElseThrow();
                 completed = source.getJob();
-                if (completed.getStatus() != JobStatus.completed || source.getStatus() != JobStatus.completed
+                if (completed == null || completed.getWorkspace() == null || completed.getOrganization() == null
+                        || completed.getStatus() != JobStatus.completed || source.getStatus() != JobStatus.completed
                         || !workspace.getId().equals(completed.getWorkspace().getId())
                         || !workspace.getOrganization().getId().equals(completed.getOrganization().getId())) return false;
             }

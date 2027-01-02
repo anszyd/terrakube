@@ -53,7 +53,7 @@ public class ProtectedFieldElideConfiguration {
     @Bean
     public EntityDictionary entityDictionary(EntityDictionary.EntityDictionaryBuilder builder) {
         EntityDictionary base = builder.build();
-        return new HibernateProxyAwareEntityDictionary(
+        return new TerrakubeEntityDictionary(
                 base.getCheckMappings(),
                 base.getRoleChecks(),
                 base.getInjector(),

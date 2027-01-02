@@ -322,7 +322,7 @@ public class StateService {
       if (stepId == null || stepRepository == null || tclService == null) {
          return false;
       }
-      Optional<Step> stepOptional = stepRepository.findById(stepId);
+      Optional<Step> stepOptional = stepRepository.findByIdWithJob(stepId);
       if (stepOptional.isEmpty()) {
          return false;
       }

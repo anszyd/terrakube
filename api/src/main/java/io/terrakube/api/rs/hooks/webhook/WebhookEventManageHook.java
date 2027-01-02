@@ -2,6 +2,7 @@ package io.terrakube.api.rs.hooks.webhook;
 
 import java.util.Optional;
 
+import org.hibernate.Hibernate;
 import org.springframework.beans.factory.annotation.Autowired;
 
 import com.yahoo.elide.annotation.LifeCycleHookBinding.Operation;
@@ -12,6 +13,7 @@ import com.yahoo.elide.core.security.RequestScope;
 
 import io.terrakube.api.plugin.scheduler.webhook.RepoWebhookSyncScheduler;
 import io.terrakube.api.plugin.vcs.RepoUrlNormalizer;
+import io.terrakube.api.repository.WorkspaceRepository;
 import io.terrakube.api.rs.vcs.VcsType;
 import io.terrakube.api.rs.webhook.Webhook;
 import io.terrakube.api.rs.webhook.WebhookEvent;
@@ -30,6 +32,9 @@ public class WebhookEventManageHook implements LifeCycleHook<WebhookEvent> {
     @Autowired
     RepoWebhookSyncScheduler repoWebhookSyncScheduler;
 
+    @Autowired(required = false)
+    WorkspaceRepository workspaceRepository;
+
     @Override
     public void execute(Operation operation, TransactionPhase phase, WebhookEvent webhookEvent,
             RequestScope requestScope, Optional<ChangeSpec> changes) {
@@ -38,12 +43,15 @@ public class WebhookEventManageHook implements LifeCycleHook<WebhookEvent> {
         }
 
         Webhook webhook = webhookEvent.getWebhook();
-        if (webhook == null || !webhook.isMigratedV2() || !isSharedWebhookProvider(webhook)) {
+        if (webhook == null || !webhook.isMigratedV2()) {
             return;
         }
 
         try {
-            Workspace workspace = webhook.getWorkspace();
+            Workspace workspace = hydrateWorkspaceVcs(webhook.getWorkspace());
+            if (!isSharedWebhookProvider(workspace)) {
+                return;
+            }
             String normalizedUrl = RepoUrlNormalizer.normalize(workspace.getSource());
             if (normalizedUrl == null) {
                 log.warn("Skipping repo webhook sync after {} webhook event: workspace {} has no source URL",
@@ -59,10 +67,21 @@ public class WebhookEventManageHook implements LifeCycleHook<WebhookEvent> {
         }
     }
 
-    private boolean isSharedWebhookProvider(Webhook webhook) {
-        VcsType vcsType = webhook.getWorkspace().getVcs() == null
+    private Workspace hydrateWorkspaceVcs(Workspace workspace) {
+        if (workspace != null
+                && workspace.getVcs() != null
+                && !Hibernate.isInitialized(workspace.getVcs())
+                && workspaceRepository != null
+                && workspace.getId() != null) {
+            return workspaceRepository.findByIdWithVcs(workspace.getId()).orElse(workspace);
+        }
+        return workspace;
+    }
+
+    private boolean isSharedWebhookProvider(Workspace workspace) {
+        VcsType vcsType = workspace == null || workspace.getVcs() == null
                 ? null
-                : webhook.getWorkspace().getVcs().getVcsType();
+                : workspace.getVcs().getVcsType();
         return vcsType == VcsType.GITHUB
                 || vcsType == VcsType.GITLAB
                 || vcsType == VcsType.AZURE_SP_MI
