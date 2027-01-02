@@ -474,7 +474,7 @@ describe("VCS providers", () => {
   it("refuses to delete a provider that workspaces still use, with the count", async () => {
     const errorSpy = jest.spyOn(message, "error");
     get.mockResolvedValueOnce({ data: { data: [provider({ status: "COMPLETED" })] } });
-    get.mockResolvedValueOnce({ data: { data: provider({}), included: [{ id: "w1" }, { id: "w2" }] } });
+    get.mockResolvedValueOnce({ data: { data: [{ id: "w1" }], meta: { page: { totalRecords: 2 } } } });
     renderList();
 
     fireEvent.click(await screen.findByRole("button", { name: "Delete VCS provider corp-github" }));
@@ -488,6 +488,9 @@ describe("VCS providers", () => {
       expect(errorSpy).toHaveBeenCalledWith(
         "corp-github is used by 2 workspaces. Move them to another VCS provider first."
       )
+    );
+    expect(get).toHaveBeenCalledWith(
+      'organization/org-1/workspace?filter[workspace]=vcs.id=="v1"&page[size]=1&page[totals]&fields[workspace]=name'
     );
     expect(axiosInstance.delete).not.toHaveBeenCalled();
   });
@@ -519,8 +522,8 @@ describe("VCS provider delete", () => {
             ? [{ id: "m1" }, { id: "m2" }]
             : url.includes("filter[policy_set]=vcs.id==v1")
               ? [{ id: "p1" }]
-              : url.includes("include=workspace")
-                ? { id: "v1" }
+              : url.includes('filter[workspace]=vcs.id=="v1"')
+                ? []
                 : [{ id: "v1", attributes: { name: "corp-github", vcsType: "GITHUB", connectionType: "STANDALONE" } }],
         },
       })
@@ -544,8 +547,8 @@ describe("VCS provider delete", () => {
     const errorSpy = jest.spyOn(message, "error");
     get.mockImplementation((url: string) =>
       Promise.resolve({
-        data: url.includes("include=workspace")
-          ? { data: { id: "v1" } }
+        data: url.includes('filter[workspace]=vcs.id=="v1"')
+          ? { data: [], meta: { page: { totalRecords: 0 } } }
           : url.includes("filter[")
             ? { data: [] }
             : {

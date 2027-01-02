@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<databaseChangeLog
+        xmlns="http://www.liquibase.org/xml/ns/dbchangelog"
+        xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+        xsi:schemaLocation="http://www.liquibase.org/xml/ns/dbchangelog
+            http://www.liquibase.org/xml/ns/dbchangelog/dbchangelog-4.3.xsd">
+
+    <!-- Speeds up VCS delete usage checks and VCS-filtered workspace listings. -->
+    <changeSet id="2-35-0-workspace-vcs-index" author="terrakube">
+        <preConditions onFail="MARK_RAN" onError="HALT">
+            <not><indexExists tableName="workspace" indexName="idx_workspace_vcs_id"/></not>
+        </preConditions>
+        <createIndex tableName="workspace" indexName="idx_workspace_vcs_id" unique="false">
+            <column name="vcs_id"/>
+            <column name="deleted"/>
+        </createIndex>
+    </changeSet>
+</databaseChangeLog>
