@@ -96,7 +96,7 @@ public class Project extends GenericAuditFields {
     private boolean inheritAgent = true;
 
     @LifeCycleHookBinding(operation = LifeCycleHookBinding.Operation.UPDATE, phase = LifeCycleHookBinding.TransactionPhase.PREFLUSH, hook = ProjectExecutionSettingsHook.class)
-    @ManyToOne
+    @ManyToOne(fetch = FetchType.LAZY)
     @JoinColumn(name = "default_agent_id")
     private Agent defaultAgent;
 

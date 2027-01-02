@@ -100,8 +100,11 @@ public class SpoolRecoveryService {
     public boolean recoverStep(Step step) {
         String leaseOwner = step.getLeaseOwner();
         Job job = step.getJob();
-        if (job == null && step.getId() != null) {
-            Optional<Step> freshStep = stepRepository.findById(step.getId());
+        if ((job == null
+                || !org.hibernate.Hibernate.isInitialized(job)
+                || !org.hibernate.Hibernate.isInitialized(job.getOrganization()))
+                && step.getId() != null) {
+            Optional<Step> freshStep = stepRepository.findByIdWithJob(step.getId());
             if (freshStep.isPresent()) {
                 step = freshStep.get();
                 if (leaseOwner != null) {

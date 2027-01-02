@@ -54,7 +54,7 @@ class DestroyedWorkspaceCheckTest {
         job.setOrganization(workspace.getOrganization());
         job.setStatus(JobStatus.completed);
         plan.setJob(job);
-        when(steps.findById(sourceId)).thenReturn(java.util.Optional.of(plan));
+        when(steps.findByIdWithJob(sourceId)).thenReturn(java.util.Optional.of(plan));
         doReturn("{\"version\":4,\"resources\":[]}".getBytes()).when(storage)
                 .getCurrentTerraformState(anyString(), anyString());
         assertTrue(check.isEmptyAfterDestroy(workspace, manual));

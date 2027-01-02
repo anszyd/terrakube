@@ -244,15 +244,14 @@ class WorkspaceJobsQueryCountTests extends ServerApplicationTests {
                     twentyMemberProjects = projectListStatements(prefix, memberToken, agents);
                 }
             }
-            assertTrue(fiveWorkspaces > 0 && fiveProjects > 0 && fiveMemberWorkspaces > 0 && fiveMemberProjects > 0,
-                    "agent SQL must be captured for both users");
-            assertTrue(twentyWorkspaces - fiveWorkspaces <= 2,
-                    "5 workspaces ran " + fiveWorkspaces + " agent statements, 20 ran " + twentyWorkspaces);
+            assertTrue(fiveProjects > 0 && fiveMemberProjects > 0,
+                    "agent SQL must be captured for project defaultAgent includes");
+            assertEquals(0, fiveWorkspaces, "effectiveAgentId reads lazy agent proxy ids without querying agent table");
+            assertEquals(0, twentyWorkspaces, "effectiveAgentId reads lazy agent proxy ids without querying agent table");
+            assertEquals(0, fiveMemberWorkspaces, "effectiveAgentId reads lazy agent proxy ids without querying agent table");
+            assertEquals(0, twentyMemberWorkspaces, "effectiveAgentId reads lazy agent proxy ids without querying agent table");
             assertTrue(twentyProjects - fiveProjects <= 2,
                     "5 projects ran " + fiveProjects + " agent statements, 20 ran " + twentyProjects);
-            assertTrue(twentyMemberWorkspaces - fiveMemberWorkspaces <= 2,
-                    "5 member workspaces ran " + fiveMemberWorkspaces + " agent statements, 20 ran "
-                            + twentyMemberWorkspaces);
             assertTrue(twentyMemberProjects - fiveMemberProjects <= 2,
                     "5 member projects ran " + fiveMemberProjects + " agent statements, 20 ran "
                             + twentyMemberProjects);

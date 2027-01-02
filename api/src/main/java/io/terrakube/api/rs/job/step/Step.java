@@ -90,7 +90,7 @@ public class Step {
     @Column(name = "lease_until")
     private java.util.Date leaseUntil;
 
-    @ManyToOne
+    @ManyToOne(fetch = FetchType.LAZY)
     private Job job;
 
     @OneToMany(mappedBy = "step", cascade = CascadeType.REMOVE, orphanRemoval = true)

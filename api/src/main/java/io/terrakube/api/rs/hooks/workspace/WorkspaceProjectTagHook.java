@@ -40,7 +40,7 @@ public class WorkspaceProjectTagHook implements LifeCycleHook<Workspace> {
         try {
             projectDefaultTagService.copyDefaults(workspace);
         } catch (RuntimeException e) {
-            log.error("Failed to copy the default tags of project {} onto workspace {}", project.getName(),
+            log.error("Failed to copy the default tags of project {} onto workspace {}", project.getId(),
                     workspace.getName(), e);
         }
     }

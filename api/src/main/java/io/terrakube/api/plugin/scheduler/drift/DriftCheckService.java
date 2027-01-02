@@ -7,6 +7,7 @@ import jakarta.persistence.EntityManager;
 import jakarta.persistence.LockModeType;
 import jakarta.persistence.PersistenceContext;
 
+import org.hibernate.Hibernate;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.context.annotation.Lazy;
 import org.springframework.beans.factory.annotation.Value;
@@ -216,6 +217,9 @@ public class DriftCheckService {
 
         if (drifted && isWorkspaceDrift && lockedWorkspace.isDriftAutoRemediate()
                 && workspaceDriftDispatchService != null) {
+            if (lockedWorkspace.isInheritExecutionMode()) {
+                Hibernate.initialize(lockedWorkspace.getProject());
+            }
             triggerAutoRemediateAfterCommit(lockedWorkspace, job.getId());
         }
     }

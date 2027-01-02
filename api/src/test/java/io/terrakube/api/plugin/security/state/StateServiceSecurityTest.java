@@ -686,6 +686,7 @@ class StateServiceSecurityTest {
         activeStep.setStatus(io.terrakube.api.rs.job.JobStatus.running);
         activeStep.setJob(job);
         when(stepRepository.findById(stepId)).thenReturn(Optional.of(activeStep));
+        when(stepRepository.findByIdWithJob(stepId)).thenReturn(Optional.of(activeStep));
 
         String token = signToken(TEST_INTERNAL_SECRET, "TerrakubeInternal", "TerrakubeInternal (TOKEN)", Map.of(
                 "organizationId", orgId.toString(),

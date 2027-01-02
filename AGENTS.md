@@ -53,7 +53,7 @@ For MCP exposure, review the [Terrakube MCP skill](.agents/skills/terrakube-mcp/
 * All outbound notifications (Slack, Microsoft Teams, Webhooks) MUST use the Transactional Outbox pattern (`notification_outbox`).
 * Network HTTP delivery calls MUST execute outside of database transactions to prevent connection pool exhaustion.
 * Database fields storing payloads or errors (`payload`, `last_error`) MUST use plain `@Column` mapped to PostgreSQL `text`, NEVER `@Lob`.
-* Entity relationships traversed via Elide GraphQL (such as `NotificationConfiguration.workspace`) MUST use `FetchType.EAGER` to prevent serialization of literal `"null"` proxy IDs.
+* `TerrakubeEntityDictionary` safely serializes `FetchType.LAZY` proxy IDs in Elide GraphQL and JSON:API responses without initializing proxies; `@ManyToOne` associations targeting `@SQLRestriction` soft-deleted entities (such as `NotificationConfiguration.workspace`, `Job.workspace`, `Job.organization`, and `Workspace.organization`) MUST remain `FetchType.EAGER` (or use `LEFT JOIN FETCH`) so soft-deleted targets materialize as `null` rather than throwing `EntityNotFoundException`.
 * Destructive/mutating outbox operations invoked from Quartz jobs MUST be delegated to a dedicated Spring `@Service` bean (`NotificationOutboxTransactions`) because Quartz `Job` instances are not wrapped in Spring AOP transactional proxies.
 * Destination URLs MUST be validated using `DestinationUrlValidator` to prevent SSRF attacks against internal network ranges.
 * Signing secrets MUST remain write-only using `@ReadPermission(expression = "read notification signing secret")`.

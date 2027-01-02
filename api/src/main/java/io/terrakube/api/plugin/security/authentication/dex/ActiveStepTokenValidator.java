@@ -64,7 +64,9 @@ public class ActiveStepTokenValidator implements OAuth2TokenValidator<Jwt> {
             return OAuth2TokenValidatorResult.failure(new OAuth2Error(INVALID_TOKEN, "Malformed stepId in runner token", null));
         }
 
-        Optional<Step> stepOptional = stepRepository.findById(stepUuid);
+        Optional<Step> stepOptional = token.hasClaim(EXECUTOR_PURPOSE)
+                ? stepRepository.findByIdWithJob(stepUuid)
+                : stepRepository.findById(stepUuid);
         if (stepOptional.isEmpty()) {
             log.warn("WORKSPACE_EXECUTOR token rejected: step {} does not exist", stepUuid);
             return OAuth2TokenValidatorResult.failure(new OAuth2Error(INVALID_TOKEN, "Step not found for runner token", null));

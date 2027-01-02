@@ -690,4 +690,25 @@ public interface JobRepository extends JpaRepository<Job, Integer> {
     default Optional<String> findExecutorTarget(int jobId) {
         return Optional.ofNullable(findExecutorTargets(List.of(jobId)).get(jobId));
     }
+
+    /**
+     * Loads a job with the full association graph needed by {@code ScheduleJob.execute()} outside a
+     * surrounding Hibernate session (organization/project/workspace execution settings, VCS, SSH, and
+     * agents), so general {@code findById} callers do not pay for an eager multi-table join.
+     */
+    @Query("""
+            select j from job j
+            left join fetch j.organization o
+            left join fetch o.defaultAgent
+            left join fetch j.workspace w
+            left join fetch w.organization wo
+            left join fetch wo.defaultAgent
+            left join fetch w.project p
+            left join fetch p.defaultAgent
+            left join fetch w.vcs
+            left join fetch w.ssh
+            left join fetch w.agent
+            where j.id = :id
+            """)
+    Optional<Job> findByIdWithExecutionContext(@Param("id") int id);
 }

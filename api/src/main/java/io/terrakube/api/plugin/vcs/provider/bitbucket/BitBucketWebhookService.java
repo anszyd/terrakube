@@ -456,7 +456,7 @@ public class BitBucketWebhookService extends WebhookServiceBase {
         }
 
         try {
-            Workspace workspace = workspaceRepository.findById(UUID.fromString(workspaceId)).orElse(null);
+            Workspace workspace = workspaceRepository.findByIdWithVcs(UUID.fromString(workspaceId)).orElse(null);
             if (workspace == null || workspace.getVcs() == null) {
                 log.warn("Workspace {} or its VCS is missing, cannot fetch Bitbucket diff", workspaceId);
                 return new ArrayList<>();

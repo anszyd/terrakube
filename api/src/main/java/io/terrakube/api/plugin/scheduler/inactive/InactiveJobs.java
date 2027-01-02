@@ -114,6 +114,16 @@ public class InactiveJobs implements org.quartz.Job {
         }
 
         Vcs workspaceVcs = job.getWorkspace().getVcs();
+        if (workspaceVcs != null && !org.hibernate.Hibernate.isInitialized(workspaceVcs)) {
+            // Quartz Job#execute is not proxied by Spring @Transactional, so hydrate lazy VCS before reading it.
+            job = jobRepository.findByIdWithExecutionContext(job.getId()).orElse(job);
+            if (job.getWorkspace() == null) {
+                log.warn("Job {} belongs to a deleted or filtered workspace, skipping VCS status update", job.getId());
+                jobExecutionContext.getScheduler().deleteJob(new JobKey(PREFIX_JOB_CONTEXT + job.getId()));
+                return;
+            }
+            workspaceVcs = job.getWorkspace().getVcs();
+        }
         if (workspaceVcs == null) {
             log.info("Workspace {} has no VCS configured, skipping VCS status update for job {}",
                     job.getWorkspace().getId(), job.getId());

@@ -518,7 +518,7 @@ class ExecutorStorageControllerTest {
         var source = new io.terrakube.api.rs.job.step.Step();
         source.setJob(producer);
         source.setStatus(JobStatus.completed);
-        when(stepRepo.findById(driftStepId)).thenReturn(Optional.of(source));
+        when(stepRepo.findByIdWithJob(driftStepId)).thenReturn(Optional.of(source));
         controller.tclService = mock(io.terrakube.api.plugin.scheduler.job.tcl.TclService.class);
         when(controller.tclService.getFlowTypeForStep(boundJob, 0)).thenReturn("policyEvaluation");
         when(controller.tclService.getFlowTypeForStep(producer, 0)).thenReturn("terraformPlan");

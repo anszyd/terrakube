@@ -520,7 +520,7 @@ public class ExecutorStorageController {
 
     private boolean validEvaluation(Job evaluation, String reader, int producer, String source) {
         Step active = stepRepository.findById(UUID.fromString(reader)).orElse(null);
-        Step plan = stepRepository.findById(UUID.fromString(source)).orElse(null);
+        Step plan = stepRepository.findByIdWithJob(UUID.fromString(source)).orElse(null);
         if (active == null || plan == null || plan.getJob() == null) return false;
         Job job = plan.getJob();
         return job.getId() == producer && job.getStatus() == JobStatus.completed

@@ -178,6 +178,7 @@ public class ScheduleJobTest {
         lenient().doReturn(1).when(jobRepository).markDispatched(anyInt(), any(), any());
         lenient().doReturn(1).when(jobRepository).failDispatched(anyInt(), any(), any());
         lenient().doReturn(Optional.empty()).when(jobRepository).findById(anyInt());
+        lenient().doReturn(Optional.empty()).when(jobRepository).findByIdWithExecutionContext(anyInt());
         lenient().doReturn(Optional.empty()).when(stepRepository).findById(any());
         lenient().doNothing().when(scheduleJobService).wakeQueueHead();
         lenient().doNothing().when(scheduleJobService).onDispatched(anyInt());
@@ -436,7 +437,7 @@ public class ScheduleJobTest {
         lenient().doAnswer(invocation -> {
             Job current = job(stored.get());
             return Optional.of(current);
-        }).when(jobRepository).findById(anyInt());
+        }).when(jobRepository).findByIdWithExecutionContext(anyInt());
         lenient().doReturn(job.getStep()).when(stepRepository).findByJobId(anyInt());
         lenient().doReturn(null).when(stepRepository).save(any());
         doReturn(1).when(workspaceRepository).updateLastJobStatus(any(), any(), any());
@@ -1185,7 +1186,7 @@ public class ScheduleJobTest {
         doReturn(stepId.toString(), UUID.randomUUID().toString()).when(tclService).getCurrentStepId(any());
         doNothing().when(executorService).execute(any(), any(), any());
         doReturn(0).when(jobRepository).markDispatched(eq(pending.getId()), eq(stepId), any());
-        doReturn(Optional.of(live)).when(jobRepository).findById(pending.getId());
+        doReturn(Optional.of(live)).when(jobRepository).findByIdWithExecutionContext(pending.getId());
         doReturn(Optional.of(completed)).when(stepRepository).findById(stepId);
         doReturn(live).when(jobRepository).save(any());
         doReturn(1).when(workspaceRepository).updateLastJobStatus(any(), any(), any());
@@ -1232,7 +1233,7 @@ public class ScheduleJobTest {
         doNothing().when(executorService).execute(configured, stepId.toString(), plan);
         lenient().doReturn(1).when(workspaceRepository).updateLastJobStatus(any(), any(), any());
         doReturn(0).when(jobRepository).markDispatched(eq(pending.getId()), eq(stepId), any());
-        doReturn(Optional.of(live)).when(jobRepository).findById(pending.getId());
+        doReturn(Optional.of(live)).when(jobRepository).findByIdWithExecutionContext(pending.getId());
         doReturn(Optional.of(completed)).when(stepRepository).findById(stepId);
 
         Assertions.assertTrue(subject().runExecution(pending));
@@ -1845,7 +1846,7 @@ public class ScheduleJobTest {
         doReturn(scheduler).when(context).getScheduler();
         doReturn(true).when(scheduler).deleteJob(any(JobKey.class));
 
-        doReturn(Optional.empty()).when(jobRepository).findById(4711);
+        doReturn(Optional.empty()).when(jobRepository).findByIdWithExecutionContext(4711);
 
         Assertions.assertDoesNotThrow(() -> subject().execute(context));
 
@@ -1865,7 +1866,7 @@ public class ScheduleJobTest {
         doReturn(jobDetail).when(context).getJobDetail();
         doReturn(dataMap).when(jobDetail).getJobDataMap();
         doReturn(scheduler).when(context).getScheduler();
-        doReturn(Optional.empty()).when(jobRepository).findById(4711);
+        doReturn(Optional.empty()).when(jobRepository).findByIdWithExecutionContext(4711);
 
         subject().execute(context);
 
@@ -1883,7 +1884,7 @@ public class ScheduleJobTest {
         doReturn(jobDetail).when(context).getJobDetail();
         doReturn(dataMap).when(jobDetail).getJobDataMap();
         doReturn(scheduler).when(context).getScheduler();
-        doReturn(Optional.empty()).when(jobRepository).findById(4711);
+        doReturn(Optional.empty()).when(jobRepository).findByIdWithExecutionContext(4711);
 
         subject().execute(context);
 
@@ -1954,7 +1955,7 @@ public class ScheduleJobTest {
         doReturn(job.getStep()).when(stepRepository).findByJobId(anyInt());
         doReturn(null).when(stepRepository).save(any());
         doNothing().when(gitLabWebhookService).sendCommitStatus(any(), any(), any());
-        doReturn(Optional.of(job)).when(jobRepository).findById(job.getId());
+        doReturn(Optional.of(job)).when(jobRepository).findByIdWithExecutionContext(job.getId());
         lenient().doReturn(true).when(redisTemplate).delete(anyString());
 
         JobDataMap jobDataMap = new JobDataMap();
@@ -1974,7 +1975,7 @@ public class ScheduleJobTest {
         subject().execute(jobExecutionContext);
 
         inOrder.verify(valueOperations).setIfAbsent(any(), any(), any(Duration.class)); // lock acquired
-        inOrder.verify(jobRepository).findById(job.getId());                            // job loaded
+        inOrder.verify(jobRepository).findByIdWithExecutionContext(job.getId());        // job loaded
         inOrder.verify(workspaceRepository).updateLastJobStatus(any(), any(), any()); // status update committed before the lock is released
         inOrder.verify(redisTemplate).execute(any(RedisScript.class), eq(List.of(ExecutionLease.lockKey(job.getId()))), any(Object[].class)); // lock released last
     }
@@ -2585,7 +2586,7 @@ public class ScheduleJobTest {
         doReturn(0).when(jobRepository).failDispatched(eq(staleJob.getId()), eq(stepId), any());
         doThrow(new ExecutionException("Read timed out", null)).when(executorService).execute(any(), any(), any());
         doReturn(Optional.of(liveCompletedStep)).when(stepRepository).findById(stepId);
-        doReturn(Optional.of(liveJob)).when(jobRepository).findById(staleJob.getId());
+        doReturn(Optional.of(liveJob)).when(jobRepository).findByIdWithExecutionContext(staleJob.getId());
         doReturn(new io.terrakube.api.plugin.scheduler.reconciliation.ReconciliationResult(
                 staleJob.getId(), JobStatus.pending,
                 io.terrakube.api.plugin.scheduler.reconciliation.DerivedOutcome.COMPLETED,
@@ -2632,7 +2633,7 @@ public class ScheduleJobTest {
         doThrow(new ExecutorUnavailableException("read timeout", null, true))
                 .when(executorService).execute(any(), any(), any());
         doReturn(Optional.of(liveRunningStep)).when(stepRepository).findById(stepId);
-        doReturn(Optional.of(liveJob)).when(jobRepository).findById(staleJob.getId());
+        doReturn(Optional.of(liveJob)).when(jobRepository).findByIdWithExecutionContext(staleJob.getId());
 
         Assertions.assertTrue(subject().runExecution(staleJob));
 
@@ -2696,7 +2697,7 @@ public class ScheduleJobTest {
         // CAS rejects markDispatched (0 rows) while liveJob is still pending and liveStep is missing or pending.
         doReturn(0).when(jobRepository).markDispatched(eq(staleJob.getId()), eq(stepId), any());
         doReturn(Optional.of(stillPendingStep)).when(stepRepository).findById(stepId);
-        doReturn(Optional.of(livePendingJob)).when(jobRepository).findById(staleJob.getId());
+        doReturn(Optional.of(livePendingJob)).when(jobRepository).findByIdWithExecutionContext(staleJob.getId());
 
         Assertions.assertTrue(subject().runExecution(staleJob));
 

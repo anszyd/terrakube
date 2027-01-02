@@ -47,6 +47,7 @@ public class TclServiceTest {
         stepRepository = mock(StepRepository.class, new FailUnkownMethod<StepRepository>());
         templateRepository = mock(TemplateRepository.class, new FailUnkownMethod<TemplateRepository>());
         vcsRepository = mock(VcsRepository.class, new FailUnkownMethod<VcsRepository>());
+        Mockito.lenient().doReturn(java.util.Optional.empty()).when(jobRepository).findByIdWithExecutionContext(org.mockito.ArgumentMatchers.anyInt());
     }
 
     private TclService subject() {

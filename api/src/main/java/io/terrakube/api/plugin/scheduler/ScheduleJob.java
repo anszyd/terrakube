@@ -170,13 +170,13 @@ public class ScheduleJob implements org.quartz.Job {
             scheduleJobService.onQueueHeadWakeStarted(jobId);
         }
         withExecutionLock(jobId, () -> {
-            // findById() (not getReferenceById()) issues a real SELECT immediately, so job -
-            // along with workspace/organization/vcs, all plain @ManyToOne with no fetch override
-            // and therefore JPA-default EAGER - is fully materialized here, in the one place this
-            // method still needs an open Hibernate session. Everything doRunExecution reads off
-            // job afterwards is safe even once this repository call's own transaction has closed.
+            // findByIdWithExecutionContext() issues a single explicit fetch-join SELECT so job -
+            // along with workspace/organization/project/vcs/ssh/agents (which are LAZY on the entities
+            // so general API queries do not pay for a 20+ table join) - is fully materialized here, in
+            // the one place this method still needs an open Hibernate session. Everything doRunExecution
+            // reads off job afterwards is safe even once this repository call's own transaction has closed.
             // An empty result is not an error here - see below.
-            Optional<Job> existingJob = jobRepository.findById(jobId);
+            Optional<Job> existingJob = jobRepository.findByIdWithExecutionContext(jobId);
             if (existingJob.isEmpty()) {
                 // The Job row no longer exists - deleted (or soft-deleted, which the entity's
                 // @SQLRestriction makes equally invisible) after this trigger was scheduled,
@@ -711,7 +711,7 @@ public class ScheduleJob implements org.quartz.Job {
     // failDispatched) matched 0 rows, or when an ambiguous post-send timeout occurred while this
     // worker held ExecutionLease (causing JobManageHook's trigger to skip).
     private Optional<Boolean> reconcileProgressedDispatch(Job job, String stepId, boolean casRejected) {
-        Job liveJob = jobRepository.findById(job.getId()).orElse(null);
+        Job liveJob = jobRepository.findByIdWithExecutionContext(job.getId()).orElse(null);
         if (liveJob != null && liveJob.getStatus() == JobStatus.cancelled) {
             job.setStatus(JobStatus.cancelled);
             log.warn("Job {} was cancelled while it was being dispatched, keeping it cancelled", job.getId());

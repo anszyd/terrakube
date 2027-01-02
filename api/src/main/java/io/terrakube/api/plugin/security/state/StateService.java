@@ -317,11 +317,12 @@ public class StateService {
       return false;
    }
 
+   @Transactional(readOnly = true)
    public boolean isStepWriteAuthorized(UUID stepId) {
       if (stepId == null || stepRepository == null || tclService == null) {
          return false;
       }
-      Optional<Step> stepOptional = stepRepository.findById(stepId);
+      Optional<Step> stepOptional = stepRepository.findByIdWithJob(stepId);
       if (stepOptional.isEmpty()) {
          return false;
       }
