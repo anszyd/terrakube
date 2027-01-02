@@ -2,6 +2,7 @@ import { fireEvent, render, screen, waitFor, within } from "@testing-library/rea
 import { axe, toHaveNoViolations } from "jest-axe";
 import { Modal } from "antd";
 import { MemoryRouter } from "react-router-dom";
+import axiosInstance from "@/config/axiosConfig";
 import RunList from "../RunList";
 import { FlatJob, JobStatus } from "@/domain/types";
 import { ORGANIZATION_ARCHIVE } from "@/config/actionTypes";
@@ -335,6 +336,66 @@ describe("RunList", () => {
 
       await screen.findByText("Run 1 title");
       expect(screen.queryByText(/^Policy /)).not.toBeInTheDocument();
+    });
+  });
+
+  describe("server pagination regressions", () => {
+    const getMock = axiosInstance.get as jest.Mock;
+    beforeEach(() => {
+      sessionStorage.clear();
+      getMock.mockReset();
+    });
+
+    it("keeps restored page > 1 while the first server response is pending and shows Retry on error", async () => {
+      sessionStorage.setItem("runsCurrentPage:ws-srv", "2");
+      let rejectFirst!: (err: Error) => void;
+      let calls = 0;
+      getMock.mockImplementation((url: string) => {
+        if (url.includes("/template")) return Promise.resolve({ data: { data: [] } });
+        calls += 1;
+        if (calls === 1) {
+          return new Promise((_, reject) => {
+            rejectFirst = reject;
+          });
+        }
+        return Promise.resolve({
+          data: {
+            data: [
+              {
+                id: "25",
+                attributes: { status: "completed", via: "UI", createdBy: "alice", createdDate: "2026-10-01T00:00:00Z" },
+              },
+            ],
+            meta: { page: { totalRecords: 25 } },
+          },
+        });
+      });
+
+      render(
+        <MemoryRouter>
+          <RunList
+            workspaceId="ws-srv"
+            jobs={[]}
+            onRunClick={jest.fn()}
+            runLink={runLink}
+            serverPaginated={{ organizationId: "org-1", workspaceId: "ws-srv", iacType: "terraform" }}
+          />
+        </MemoryRouter>
+      );
+
+      // Must NOT reset page 2 back to 1 before first server response lands.
+      expect(sessionStorage.getItem("runsCurrentPage:ws-srv")).toBe("2");
+
+      rejectFirst(new Error("Gateway timeout"));
+      expect(await screen.findByText("Could not load runs")).toBeInTheDocument();
+      expect(screen.getByText("Gateway timeout")).toBeInTheDocument();
+      // Still must NOT clamp page 2 on error.
+      expect(sessionStorage.getItem("runsCurrentPage:ws-srv")).toBe("2");
+
+      fireEvent.click(screen.getByRole("button", { name: "Retry" }));
+      expect(await screen.findByText("#25")).toBeInTheDocument();
+      // On page 2 with no explicit currentRunId, must NOT falsely label #25 as "Current".
+      expect(screen.queryByText("Current")).not.toBeInTheDocument();
     });
   });
 });

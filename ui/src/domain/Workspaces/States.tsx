@@ -1,5 +1,5 @@
 import { ArrowLeftOutlined, LeftOutlined, RightOutlined, RollbackOutlined, UserOutlined } from "@ant-design/icons";
-import { Alert, Avatar, Button, Empty, Skeleton, Space, Tabs, Typography, message } from "antd";
+import { Alert, Avatar, Button, Empty, Pagination, Skeleton, Space, Tabs, Typography, message } from "antd";
 import { useCallback, useMemo, useRef, useState } from "react";
 import type { RunLink } from "@/modules/navigation/workspaceAddress";
 import { Link } from "react-router-dom";
@@ -21,6 +21,7 @@ import axiosInstance, { getErrorMessage } from "../../config/axiosConfig";
 import { ErrorResource, FlatJobHistory, Resource, StateOutput, StateOutputResource, Workspace } from "../types";
 import { ResourceDrawer } from "../Workspaces/ResourceDrawer";
 import { DownloadState } from "./DownloadState";
+import { formatHistoryTitle } from "@/modules/workspaces/historyService";
 import NodeResource from "./NodeResource";
 import { stateRequest } from "./stateRequestUrl";
 import { StateChanges } from "./StateChanges";
@@ -34,6 +35,14 @@ type Props = {
   workspace: Workspace;
   onRollback: any;
   manageState: boolean;
+  page?: number;
+  pageSize?: number;
+  totalRecords?: number;
+  loading?: boolean;
+  error?: string | null;
+  onRetry?: () => void;
+  onPageChange?: (page: number) => void;
+  loadOlderVersion?: (item: FlatJobHistory) => Promise<FlatJobHistory | null>;
 };
 
 /** A fetched JSON document, why it could not be loaded, or that the storage does not offer it; undefined while loading. */
@@ -83,11 +92,20 @@ export const States = ({
   workspace,
   onRollback,
   manageState,
+  page = 1,
+  pageSize = 20,
+  totalRecords,
+  loading = false,
+  error = null,
+  onRetry,
+  onPageChange,
+  loadOlderVersion,
 }: Props) => {
   const [selectedId, setSelectedId] = useState<string>();
   const [stateJson, setStateJson] = useState<Loaded>();
   const [rawState, setRawState] = useState<Loaded>();
   const [previousRawState, setPreviousRawState] = useState<Loaded>();
+  const [olderVersion, setOlderVersion] = useState<FlatJobHistory | undefined>();
   const [activeTab, setActiveTab] = useState("diagram");
   const [rollbackOpen, setRollbackOpen] = useState(false);
   const [rollingBack, setRollingBack] = useState(false);
@@ -101,13 +119,24 @@ export const States = ({
   const requested = useRef<string>(undefined);
   const diagramRef = useRef<HTMLDivElement>(null);
 
-  const versions = useMemo(
-    () => [...history].sort((a, b) => new Date(b.createdDate).getTime() - new Date(a.createdDate).getTime()),
-    [history]
+  const displayTitle = useMemo(
+    () => formatHistoryTitle(workspace?.attributes?.iacType),
+    [workspace?.attributes?.iacType]
   );
+
+  const versions = useMemo(
+    () =>
+      [...history]
+        .map((item) => ({ ...item, title: item.title || displayTitle }))
+        .sort((a, b) => new Date(b.createdDate).getTime() - new Date(a.createdDate).getTime()),
+    [history, displayTitle]
+  );
+  const effectiveTotal = totalRecords ?? versions.length;
   const index = versions.findIndex((v) => v.id === selectedId);
   const current = index >= 0 ? versions[index] : undefined;
-  const previous = index >= 0 ? versions[index + 1] : undefined;
+  const hasOlderOnNextPage =
+    index >= 0 && index === versions.length - 1 && (page - 1) * pageSize + versions.length < effectiveTotal;
+  const previous = index >= 0 ? (versions[index + 1] ?? olderVersion) : undefined;
 
   const showDrawer = (record: Resource) => {
     setOpen(true);
@@ -212,13 +241,15 @@ export const States = ({
   }
 
   const select = (item: FlatJobHistory) => {
-    const older = versions[versions.findIndex((v) => v.id === item.id) + 1];
+    const itemIndex = versions.findIndex((v) => v.id === item.id);
+    const older = itemIndex >= 0 ? versions[itemIndex + 1] : undefined;
     requested.current = item.id;
     setSelectedId(item.id);
     setStateDetailsVisible(true);
     setStateJson(undefined);
     setRawState(undefined);
     setPreviousRawState(undefined);
+    setOlderVersion(older);
     setNodes([]);
     setEdges([]);
     setOpen(false);
@@ -236,8 +267,20 @@ export const States = ({
     );
     if (stateRequest(item.output).isApi) fetchJson(rawUrl(item.output)).then(latest(setRawState));
     else setRawState(UNAVAILABLE);
-    if (older && stateRequest(older.output).isApi) fetchJson(rawUrl(older.output)).then(latest(setPreviousRawState));
-    else if (older) setPreviousRawState(UNAVAILABLE);
+    if (older) {
+      if (stateRequest(older.output).isApi) fetchJson(rawUrl(older.output)).then(latest(setPreviousRawState));
+      else setPreviousRawState(UNAVAILABLE);
+    } else if (loadOlderVersion && (page - 1) * pageSize + versions.length < effectiveTotal) {
+      loadOlderVersion(item).then(
+        latest((nextOlder) => {
+          if (!nextOlder) return;
+          setOlderVersion(nextOlder);
+          if (stateRequest(nextOlder.output).isApi)
+            fetchJson(rawUrl(nextOlder.output)).then(latest(setPreviousRawState));
+          else setPreviousRawState(UNAVAILABLE);
+        })
+      );
+    }
   };
 
   const nodeTypes = useMemo(
@@ -306,7 +349,23 @@ export const States = ({
         <Typography.Title level={3} id="state-versions-title">
           State versions
         </Typography.Title>
-        {versions.length === 0 ? (
+        {error ? (
+          <Alert
+            type="error"
+            showIcon
+            title="Could not load state versions"
+            description={error}
+            action={
+              onRetry ? (
+                <Button size="small" onClick={onRetry}>
+                  Retry
+                </Button>
+              ) : undefined
+            }
+          />
+        ) : loading && versions.length === 0 ? (
+          <Skeleton active paragraph={{ rows: 4 }} />
+        ) : versions.length === 0 ? (
           <div className="state-version-list state-version-list--empty">
             <Empty
               image={Empty.PRESENTED_IMAGE_SIMPLE}
@@ -314,19 +373,31 @@ export const States = ({
             />
           </div>
         ) : (
-          <ul className="state-version-list">
-            {versions.map((item) => (
-              <li key={item.id} className="state-version-row">
-                <Avatar size={20} shape="square" icon={<UserOutlined />} />
-                <div className="state-version-body">
-                  <button type="button" className="state-version-title" onClick={() => select(item)}>
-                    {item.title}
-                  </button>
-                  <VersionMeta item={item} runLink={runLink} />
-                </div>
-              </li>
-            ))}
-          </ul>
+          <>
+            <ul className="state-version-list">
+              {versions.map((item) => (
+                <li key={item.id} className="state-version-row">
+                  <Avatar size={20} shape="square" icon={<UserOutlined />} />
+                  <div className="state-version-body">
+                    <button type="button" className="state-version-title" onClick={() => select(item)}>
+                      {item.title}
+                    </button>
+                    <VersionMeta item={item} runLink={runLink} />
+                  </div>
+                </li>
+              ))}
+            </ul>
+            {onPageChange && effectiveTotal > pageSize && (
+              <Pagination
+                className="state-version-pagination"
+                current={page}
+                pageSize={pageSize}
+                total={effectiveTotal}
+                onChange={onPageChange}
+                showSizeChanger={false}
+              />
+            )}
+          </>
         )}
       </section>
     );
@@ -355,7 +426,7 @@ export const States = ({
           <Button icon={<LeftOutlined />} disabled={index === 0} onClick={() => select(versions[index - 1])}>
             Newer
           </Button>
-          <Button disabled={!previous} onClick={() => previous && select(previous)}>
+          <Button disabled={!versions[index + 1]} onClick={() => versions[index + 1] && select(versions[index + 1])}>
             Older <RightOutlined />
           </Button>
           <Button type="link" icon={<ArrowLeftOutlined />} onClick={() => setStateDetailsVisible(false)}>
@@ -428,6 +499,8 @@ export const States = ({
               Compared with the raw state of version <code>#{previous.id}</code>. Removed values are red and struck
               through; added values are green. Sensitive values are hidden.
             </>
+          ) : hasOlderOnNextPage && loadOlderVersion ? (
+            "Loading previous version for comparison..."
           ) : (
             "This is the first state version."
           )}

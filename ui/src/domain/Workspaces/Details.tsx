@@ -40,6 +40,7 @@ import {
 
 import { lazy, Suspense, useEffect, useRef, useState } from "react";
 import { fetchWorkspaceOverviewRuns } from "@/modules/workspaces/runService";
+import { fetchLatestWorkspaceHistory, listWorkspaceHistoryPage } from "@/modules/workspaces/historyService";
 import { useJobStatusSubscription, usePolling } from "../../hooks";
 import { BiTerminal } from "react-icons/bi";
 import { FiGitCommit } from "react-icons/fi";
@@ -91,6 +92,7 @@ import WorkspaceStatusTag from "@/components/display/WorkspaceStatusTag";
 
 import {
   setupWorkspaceIncludes,
+  syncLatestStatePreview,
   getResourceAddress,
   isValidUrl,
   fixSshURL,
@@ -124,6 +126,7 @@ const TAB_STATES = "3";
 const TAB_VARIABLES = "4";
 const TAB_SCHEDULES = "5";
 const TAB_TRIGGERS = "7";
+const HISTORY_PAGE_SIZE = 20;
 
 const WORKSPACE_SECTION_LABELS: Record<string, string> = {
   [TAB_OVERVIEW]: "Overview",
@@ -187,6 +190,11 @@ export const WorkspaceDetails = ({
   const [globalVariables, setGlobalVariables] = useState<FlatVariable[]>([]);
   const [globalEnvVariables, setGlobalEnvVariables] = useState<FlatVariable[]>([]);
   const [history, setHistory] = useState<FlatJobHistory[]>([]);
+  const [historyTotalCount, setHistoryTotalCount] = useState<number | null>(null);
+  const [historyPage, setHistoryPage] = useState(1);
+  const [historyLoading, setHistoryLoading] = useState(false);
+  const [historyError, setHistoryError] = useState<string | null>(null);
+  const [historyRefreshKey, setHistoryRefreshKey] = useState(0);
   const [schedule, setSchedule] = useState<FlatSchedule[] | null>(null);
   const [open, setOpen] = useState(false);
   const [resource, setResource] = useState<Resource>();
@@ -208,7 +216,11 @@ export const WorkspaceDetails = ({
   const [vcsProvider, setVCSProvider] = useState<VcsType>(VcsType.UNKNOWN);
   const [resources, setResources] = useState<Resource[]>([]);
   const [outputs, setOutputs] = useState<StateOutputVariableWithName[]>([]);
-  const [currentStateId, setCurrentStateId] = useState("");
+  const currentStateIdRef = useRef("");
+  const workspaceLoadSeqRef = useRef(0);
+  const setCurrentStateIdSynced = (nextId: string) => {
+    currentStateIdRef.current = nextId;
+  };
   const [actions, setActions] = useState<Action[]>([]);
   const [contextState, setContextState] = useState({});
   const [projectName, setProjectName] = useState<string | null>(null);
@@ -396,6 +408,16 @@ export const WorkspaceDetails = ({
     setVariables(null);
     setEnvVariables(null);
     setSchedule(null);
+    setHistory([]);
+    setHistoryTotalCount(null);
+    setHistoryPage(1);
+    setHistoryError(null);
+    setRunsRefreshKey(0);
+    setHistoryRefreshKey(0);
+    setCurrentStateIdSynced("");
+    setOutputs([]);
+    setResources([]);
+    setContextState({});
     setCollectionVariables([]);
     setCollectionEnvVariables([]);
     setGlobalVariables([]);
@@ -407,8 +429,34 @@ export const WorkspaceDetails = ({
     loadWorkspace(true, true, true);
     loadPermissionSet();
     loadOrgTemplates();
+    return () => {
+      workspaceLoadSeqRef.current += 1;
+    };
     // Polling is now handled by usePolling hook below
   }, [id]);
+
+  useEffect(() => {
+    if (activeKey !== TAB_STATES || !organizationId || !id) return;
+    let alive = true;
+    setHistoryLoading(true);
+    setHistoryError(null);
+    listWorkspaceHistoryPage(organizationId, id, historyPage, HISTORY_PAGE_SIZE)
+      .then((res) => {
+        if (!alive) return;
+        setHistory(res.items);
+        setHistoryTotalCount(res.totalRecords);
+      })
+      .catch((err) => {
+        if (!alive) return;
+        setHistoryError(getErrorMessage(err));
+      })
+      .finally(() => {
+        if (alive) setHistoryLoading(false);
+      });
+    return () => {
+      alive = false;
+    };
+  }, [activeKey, organizationId, id, historyPage, historyRefreshKey]);
 
   useEffect(() => {
     setWorkspaceManageState(manageState);
@@ -516,18 +564,21 @@ export const WorkspaceDetails = ({
   };
 
   const loadWorkspace = (_loadVersions: boolean, _loadTemplates = false, _loadPermissionSet = false) => {
+    const seq = ++workspaceLoadSeqRef.current;
     const templatesRequest: Promise<any[]> = _loadTemplates
       ? axiosInstance.get(`organization/${organizationId}/template`).then((template) => {
-          setTemplates(template.data.data);
+          if (seq === workspaceLoadSeqRef.current) setTemplates(template.data.data);
           return template.data.data;
         })
       : Promise.resolve(templates);
     const request = workspacePageRequest(selectedTab ?? TAB_OVERVIEW, Boolean(runid));
     templatesRequest
       .then((templateList) => {
+        if (seq !== workspaceLoadSeqRef.current) return;
         axiosInstance
           .get(`organization/${organizationId}/workspace/${id}?${request.query}`)
           .then(async (response) => {
+            if (seq !== workspaceLoadSeqRef.current) return;
             if (_loadPermissionSet) loadPermissionSet();
 
             setWorkspace(response.data.data);
@@ -535,8 +586,34 @@ export const WorkspaceDetails = ({
             if (request.jobs && organizationId && id) {
               setRunsRefreshKey((k) => k + 1);
               fetchWorkspaceOverviewRuns(organizationId, id, response.data.data.attributes?.iacType)
-                .then((overviewJobs) => setJobs(overviewJobs))
-                .catch(() => setJobs([]));
+                .then((overviewJobs) => {
+                  if (seq === workspaceLoadSeqRef.current) setJobs(overviewJobs);
+                })
+                .catch(() => {
+                  if (seq === workspaceLoadSeqRef.current) setJobs([]);
+                });
+            }
+
+            if (organizationId && id) {
+              const iacType = response.data.data.attributes?.iacType;
+              fetchLatestWorkspaceHistory(organizationId, id, iacType)
+                .then(({ latest, totalRecords }) => {
+                  if (seq !== workspaceLoadSeqRef.current) return;
+                  setHistoryTotalCount(totalRecords);
+                  syncLatestStatePreview(
+                    latest,
+                    currentStateIdRef.current,
+                    setCurrentStateIdSynced,
+                    axiosInstance,
+                    setOutputs,
+                    setResources,
+                    organizationId,
+                    id,
+                    setContextState
+                  );
+                })
+                .catch(() => {});
+              setHistoryRefreshKey((k) => k + 1);
             }
 
             await setupWorkspaceIncludes(
@@ -549,8 +626,8 @@ export const WorkspaceDetails = ({
               setSchedule,
               templateList,
               setVCSProvider,
-              setCurrentStateId,
-              currentStateId,
+              setCurrentStateIdSynced,
+              currentStateIdRef.current,
               axiosInstance,
               setResources,
               setOutputs,
@@ -562,6 +639,7 @@ export const WorkspaceDetails = ({
               organizationId,
               id!
             );
+            if (seq !== workspaceLoadSeqRef.current) return;
 
             const organization: Organization | undefined = response.data.included?.find(
               (item: IncludedItem<Organization>) => item.type === "organization"
@@ -595,6 +673,7 @@ export const WorkspaceDetails = ({
             setLoadError(null);
           })
           .catch((err) => {
+            if (seq !== workspaceLoadSeqRef.current) return;
             setLoadError(getErrorMessage(err));
             setLoadErrorStatus(err?.response?.status);
           })
@@ -729,7 +808,7 @@ export const WorkspaceDetails = ({
               />
               {workspace.attributes.source === "empty" &&
               workspace.attributes.branch === "remote-content" &&
-              (workspace.relationships?.history?.data?.length || 0) < 1 ? (
+              historyTotalCount === 0 ? (
                 <CLIDriven organizationName={organizationNameLocal} workspaceName={workspaceName} />
               ) : (
                 <div>
@@ -1024,15 +1103,13 @@ export const WorkspaceDetails = ({
             </Suspense>
           );
         }
-        return jobs === null ? (
-          <LoadingFallback />
-        ) : (
+        return (
           <RunList
             key={id}
             workspaceId={id}
             source={workspace.attributes.source}
             vcsType={vcsProvider}
-            jobs={jobs}
+            jobs={jobs ?? []}
             onRunClick={changeJob}
             runLink={runLink}
             canApprove={approveJob}
@@ -1061,8 +1138,32 @@ export const WorkspaceDetails = ({
               setStateDetailsVisible={setStateDetailsVisible}
               stateDetailsVisible={stateDetailsVisible}
               workspace={workspace}
-              onRollback={loadWorkspace}
+              onRollback={(_v?: boolean, _t?: boolean) => {
+                setHistoryRefreshKey((k) => k + 1);
+                loadWorkspace(Boolean(_v), Boolean(_t));
+              }}
               manageState={manageState}
+              page={historyPage}
+              pageSize={HISTORY_PAGE_SIZE}
+              totalRecords={historyTotalCount ?? undefined}
+              loading={historyLoading}
+              error={historyError}
+              onRetry={() => setHistoryRefreshKey((k) => k + 1)}
+              onPageChange={setHistoryPage}
+              loadOlderVersion={
+                organizationId && id
+                  ? async () => {
+                      const nextPage = await listWorkspaceHistoryPage(
+                        organizationId,
+                        id,
+                        historyPage + 1,
+                        HISTORY_PAGE_SIZE,
+                        workspace?.attributes?.iacType
+                      );
+                      return nextPage.items[0] ?? null;
+                    }
+                  : undefined
+              }
             />
           </Suspense>
         );

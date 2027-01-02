@@ -46,6 +46,14 @@ jest.mock("@/config/axiosConfig", () => ({
   __esModule: true,
   default: {
     get: async (url: string) => {
+      if (url.split("?")[0] === `organization/${org}/workspace/${id}/history`) {
+        return {
+          data: {
+            data: [{ id: "1", type: "history", attributes: { jobReference: "42", createdDate: "2026-11-11" } }],
+            meta: { page: { totalRecords: 1 } },
+          },
+        };
+      }
       if (url.split("?")[0] === `organization/${org}/workspace/${id}/job`) {
         return {
           data: {

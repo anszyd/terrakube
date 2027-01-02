@@ -57,7 +57,7 @@ export default function RunFilter({
       <div className="workspace-filter-controls">
         <Input
           aria-label="Search runs"
-          placeholder="Search by title, author or commit"
+          placeholder="Search by #id, title, author, commit or source"
           prefix={<SearchOutlined />}
           value={search}
           onChange={(e) => onSearchChange(e.target.value)}

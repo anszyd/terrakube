@@ -1,4 +1,4 @@
-import { Alert, Button, message, Modal, Pagination, Tag, Tooltip, Typography } from "antd";
+import { Alert, Button, message, Modal, Pagination, Skeleton, Tag, Tooltip, Typography } from "antd";
 import { PolicyResult } from "../runPolicyService";
 import RunPolicyTag from "./RunPolicyTag";
 import VcsRunRef, { JobViaRef } from "./VcsRunRef";
@@ -179,6 +179,9 @@ export default function RunList({
   const [serverJobs, setServerJobs] = useState<FlatJob[]>([]);
   const [serverTotal, setServerTotal] = useState<number>(0);
   const [serverLoaded, setServerLoaded] = useState<boolean>(false);
+  const [serverLoading, setServerLoading] = useState<boolean>(false);
+  const [serverError, setServerError] = useState<string | null>(null);
+  const [retryCount, setRetryCount] = useState(0);
 
   useEffect(() => {
     const timer = window.setTimeout(() => setDebouncedSearch(search), 250);
@@ -188,6 +191,8 @@ export default function RunList({
   useEffect(() => {
     if (!serverPaginated) return;
     let alive = true;
+    setServerLoading(true);
+    setServerError(null);
     listWorkspaceRunsPage(serverPaginated.organizationId, serverPaginated.workspaceId, {
       page: currentPage,
       pageSize: PAGE_SIZE,
@@ -202,9 +207,12 @@ export default function RunList({
         setServerTotal(res.totalRecords);
         setServerLoaded(true);
       })
-      .catch(() => {
+      .catch((err) => {
         if (!alive) return;
-        setServerLoaded(true);
+        setServerError(err?.message ?? "Failed to load runs");
+      })
+      .finally(() => {
+        if (alive) setServerLoading(false);
       });
     return () => {
       alive = false;
@@ -218,6 +226,7 @@ export default function RunList({
     status,
     templateIds,
     debouncedSearch,
+    retryCount,
   ]);
 
   useEffect(() => {
@@ -290,19 +299,25 @@ export default function RunList({
     ? serverJobs
     : sortedJobs.slice((currentPage - 1) * PAGE_SIZE, currentPage * PAGE_SIZE);
 
+  const hasActiveFilters = status !== ALL_RUNS || templateIds.length > 0 || search.trim() !== "";
   // The newest run of the workspace, whatever the filters show.
+  // When server-paginated and no explicit currentRunId is passed, only compute from page 1 unfiltered.
   const currentId =
     currentRunId ??
     (serverPaginated
-      ? (serverJobs[0]?.id ?? "-1")
+      ? currentPage === 1 && !hasActiveFilters && serverJobs.length > 0
+        ? serverJobs.reduce((max, job) => Math.max(max, Number(job.id)), -1).toString()
+        : "-1"
       : jobs.reduce((max, job) => Math.max(max, parseInt(job.id)), -1).toString());
 
   // Back to the first page when the filters leave fewer pages than the saved one.
+  // Wait for server response before clamping so a deep/restored page > 1 is not reset before loading.
   useEffect(() => {
+    if (serverPaginated && (serverLoading || !serverLoaded || serverError)) return;
     if (currentPage > 1 && Math.ceil(totalCount / PAGE_SIZE) < currentPage) {
       setCurrentPage(1);
     }
-  }, [totalCount, currentPage]);
+  }, [totalCount, currentPage, serverPaginated, serverLoading, serverLoaded, serverError]);
 
   // A second click while the dialog is open would stack another one, and approve the run twice.
   const confirming = useRef(false);
@@ -337,9 +352,10 @@ export default function RunList({
     setSearch("");
   };
 
-  const hasActiveFilters = status !== ALL_RUNS || templateIds.length > 0 || search.trim() !== "";
   const headerTotal = serverPaginated ? serverTotal : jobs.length;
-  const isEmptyWorkspace = serverPaginated ? serverLoaded && !hasActiveFilters && serverTotal === 0 : jobs.length === 0;
+  const isEmptyWorkspace = serverPaginated
+    ? serverLoaded && !serverError && !hasActiveFilters && serverTotal === 0
+    : jobs.length === 0;
 
   return (
     <section className="run-list-section" aria-labelledby="run-list-title">
@@ -379,7 +395,21 @@ export default function RunList({
               </Button>
             </div>
           )}
-          {sortedJobs.length === 0 ? (
+          {serverPaginated && serverError ? (
+            <Alert
+              type="error"
+              showIcon
+              title="Could not load runs"
+              description={serverError}
+              action={
+                <Button size="small" onClick={() => setRetryCount((c) => c + 1)}>
+                  Retry
+                </Button>
+              }
+            />
+          ) : serverPaginated && serverLoading && serverJobs.length === 0 ? (
+            <Skeleton active paragraph={{ rows: 4 }} />
+          ) : sortedJobs.length === 0 ? (
             <EmptyState description="No runs match these filters.">
               <Button onClick={clearFilters}>Clear filters</Button>
             </EmptyState>

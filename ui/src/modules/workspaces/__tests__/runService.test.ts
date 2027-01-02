@@ -71,4 +71,22 @@ describe("runService", () => {
     expect(get.mock.calls[0][0]).toContain("page[size]=20");
     expect(get.mock.calls[1][0]).toContain("page[size]=20&sort=-id");
   });
+
+  it("handles all-digit SHA, 32-bit int cap on #id, and via=in= search", async () => {
+    get.mockResolvedValue({ data: { data: [], meta: { page: { totalRecords: 0 } } } });
+
+    await listWorkspaceRunsPage("org-1", "ws-1", { page: 1, pageSize: 10, search: "1234567" });
+    const digitsUrl = decodeURIComponent(get.mock.calls[0][0] as string);
+    expect(digitsUrl).toContain("id==1234567");
+    expect(digitsUrl).toContain('commitId=ini="*1234567*"');
+
+    await listWorkspaceRunsPage("org-1", "ws-1", { page: 1, pageSize: 10, search: "#999999999999" });
+    const overflowUrl = decodeURIComponent(get.mock.calls[1][0] as string);
+    expect(overflowUrl).toContain("id==0");
+
+    await listWorkspaceRunsPage("org-1", "ws-1", { page: 1, pageSize: 10, search: "github" });
+    const viaUrl = decodeURIComponent(get.mock.calls[2][0] as string);
+    expect(viaUrl).toContain("via=in=");
+    expect(viaUrl).toContain('"Github"');
+  });
 });
