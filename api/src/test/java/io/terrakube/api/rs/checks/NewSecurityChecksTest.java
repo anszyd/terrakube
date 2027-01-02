@@ -805,10 +805,6 @@ class NewSecurityChecksTest {
         ReflectionTestUtils.setField(approveJob, "groupService", groupService);
         ReflectionTestUtils.setField(approveJob, "rbacService", rbacService);
 
-        TeamViewJob viewJob = new TeamViewJob();
-        ReflectionTestUtils.setField(viewJob, "authenticatedUser", authenticatedUser);
-        ReflectionTestUtils.setField(viewJob, "membershipService", membershipService);
-
         TeamLimitedPlanJob limitedPlanJob = new TeamLimitedPlanJob();
         ReflectionTestUtils.setField(limitedPlanJob, "authenticatedUser", authenticatedUser);
         ReflectionTestUtils.setField(limitedPlanJob, "groupService", groupService);
@@ -824,10 +820,6 @@ class NewSecurityChecksTest {
         ReflectionTestUtils.setField(limitedApproveJob, "authenticatedUser", authenticatedUser);
         ReflectionTestUtils.setField(limitedApproveJob, "groupService", groupService);
         ReflectionTestUtils.setField(limitedApproveJob, "rbacService", rbacService);
-
-        TeamLimitedViewJob limitedViewJob = new TeamLimitedViewJob();
-        ReflectionTestUtils.setField(limitedViewJob, "authenticatedUser", authenticatedUser);
-        ReflectionTestUtils.setField(limitedViewJob, "membershipService", membershipService);
 
         TeamProjectLimitedPlanJob projectLimitedPlanJob = new TeamProjectLimitedPlanJob();
         ReflectionTestUtils.setField(projectLimitedPlanJob, "authenticatedUser", authenticatedUser);
@@ -845,36 +837,33 @@ class NewSecurityChecksTest {
         ReflectionTestUtils.setField(projectLimitedApproveJob, "rbacService", rbacService);
         ReflectionTestUtils.setField(projectLimitedApproveJob, "membershipService", membershipService);
 
-        TeamProjectLimitedViewJob projectLimitedViewJob = new TeamProjectLimitedViewJob();
-        ReflectionTestUtils.setField(projectLimitedViewJob, "membershipService", membershipService);
-
         List<com.yahoo.elide.core.security.checks.OperationCheck<Job>> allJobChecks = List.of(
-                planJob, manageJob, approveJob, viewJob,
-                limitedPlanJob, limitedManageJob, limitedApproveJob, limitedViewJob,
-                projectLimitedPlanJob, projectLimitedManageJob, projectLimitedApproveJob, projectLimitedViewJob
+                planJob, manageJob, approveJob,
+                limitedPlanJob, limitedManageJob, limitedApproveJob,
+                projectLimitedPlanJob, projectLimitedManageJob, projectLimitedApproveJob
         );
 
-        // 1. Null job must not throw NPE and must return false for all 12 checks
+        // 1. Null job must not throw NPE and must return false for all 9 checks
         for (var check : allJobChecks) {
             assertFalse(check.ok(null, requestScope, Optional.empty()), "Check " + check.getClass().getSimpleName() + " should reject null job");
         }
 
-        // 2. Null workspace must return false for all 12 checks
+        // 2. Null workspace must return false for all 9 checks
         for (var check : allJobChecks) {
             assertFalse(check.ok(nullWsJob, requestScope, Optional.empty()), "Check " + check.getClass().getSimpleName() + " should reject null workspace");
         }
 
-        // 3. Null organization must return false for all 12 checks
+        // 3. Null organization must return false for all 9 checks
         for (var check : allJobChecks) {
             assertFalse(check.ok(nullOrgJob, requestScope, Optional.empty()), "Check " + check.getClass().getSimpleName() + " should reject null organization");
         }
 
-        // 4. Null workspace organization must return false for all 12 checks
+        // 4. Null workspace organization must return false for all 9 checks
         for (var check : allJobChecks) {
             assertFalse(check.ok(nullWsOrgJob, requestScope, Optional.empty()), "Check " + check.getClass().getSimpleName() + " should reject null workspace organization");
         }
 
-        // 5. Cross-organization mismatch must return false for all 12 checks
+        // 5. Cross-organization mismatch must return false for all 9 checks
         for (var check : allJobChecks) {
             assertFalse(check.ok(crossOrgJob, requestScope, Optional.empty()), "Check " + check.getClass().getSimpleName() + " should reject cross-org job");
         }
@@ -893,7 +882,6 @@ class NewSecurityChecksTest {
         assertTrue(planJob.ok(validJob, requestScope, Optional.empty()));
         assertTrue(manageJob.ok(validJob, requestScope, Optional.empty()));
         assertTrue(approveJob.ok(validJob, requestScope, approvalTransition));
-        assertTrue(viewJob.ok(validJob, requestScope, Optional.empty()));
 
         when(groupService.isMember(user, "access-team")).thenReturn(true);
         when(rbacService.canPlanJob(access)).thenReturn(true);
@@ -904,13 +892,11 @@ class NewSecurityChecksTest {
         assertTrue(limitedPlanJob.ok(validJob, requestScope, Optional.empty()));
         assertTrue(limitedManageJob.ok(validJob, requestScope, Optional.empty()));
         assertTrue(limitedApproveJob.ok(validJob, requestScope, approvalTransition));
-        assertTrue(limitedViewJob.ok(validJob, requestScope, Optional.empty()));
 
         when(membershipService.checkProjectMembership(eq(user), eq(List.of(projectAccess)), any())).thenReturn(true);
         assertTrue(projectLimitedPlanJob.ok(validJob, requestScope, Optional.empty()));
         assertTrue(projectLimitedManageJob.ok(validJob, requestScope, Optional.empty()));
         assertTrue(projectLimitedApproveJob.ok(validJob, requestScope, approvalTransition));
-        assertTrue(projectLimitedViewJob.ok(validJob, requestScope, Optional.empty()));
     }
 
     @Test

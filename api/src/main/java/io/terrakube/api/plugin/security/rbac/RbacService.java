@@ -87,4 +87,8 @@ public interface RbacService {
     boolean canDestroyJob(ProjectAccess access);
 
     boolean canManageProject(ProjectAccess access);
+
+    default boolean canManageState(String role, boolean manageState) {
+        return manageState;
+    }
 }

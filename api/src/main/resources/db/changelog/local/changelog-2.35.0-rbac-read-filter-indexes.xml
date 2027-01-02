@@ -1,0 +1,39 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<databaseChangeLog
+        xmlns="http://www.liquibase.org/xml/ns/dbchangelog"
+        xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+        xsi:schemaLocation="http://www.liquibase.org/xml/ns/dbchangelog
+            http://www.liquibase.org/xml/ns/dbchangelog/dbchangelog-4.3.xsd">
+
+    <!-- Composite index supporting organization-scoped job queries and pagination with @SQLRestriction("deleted = false"). -->
+    <changeSet id="2-35-0-idx-job-org-deleted-id" author="terrakube">
+        <preConditions onFail="MARK_RAN" onError="HALT">
+            <not><indexExists indexName="idx_job_org_deleted_id" tableName="job"/></not>
+        </preConditions>
+        <createIndex tableName="job" indexName="idx_job_org_deleted_id">
+            <column name="organization_id"/>
+            <column name="deleted"/>
+            <column name="id"/>
+        </createIndex>
+    </changeSet>
+
+    <!-- Leading-column indexes supporting RequestWorkspaceAccessResolver IN(:names) lookups across tenants. -->
+    <changeSet id="2-35-0-idx-access-name" author="terrakube">
+        <preConditions onFail="MARK_RAN" onError="HALT">
+            <not><indexExists indexName="idx_access_name" tableName="access"/></not>
+        </preConditions>
+        <createIndex tableName="access" indexName="idx_access_name">
+            <column name="name"/>
+        </createIndex>
+    </changeSet>
+
+    <changeSet id="2-35-0-idx-team-name" author="terrakube">
+        <preConditions onFail="MARK_RAN" onError="HALT">
+            <not><indexExists indexName="idx_team_name" tableName="team"/></not>
+        </preConditions>
+        <createIndex tableName="team" indexName="idx_team_name">
+            <column name="name"/>
+        </createIndex>
+    </changeSet>
+
+</databaseChangeLog>

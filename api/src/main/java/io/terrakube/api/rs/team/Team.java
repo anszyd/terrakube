@@ -12,9 +12,11 @@ import com.yahoo.elide.annotation.Include;
 import com.yahoo.elide.annotation.ReadPermission;
 import com.yahoo.elide.annotation.UpdatePermission;
 
+import io.terrakube.api.plugin.security.rbac.RbacGrantCacheInvalidationListener;
 import jakarta.persistence.Column;
 import jakarta.persistence.Convert;
 import jakarta.persistence.Entity;
+import jakarta.persistence.EntityListeners;
 import jakarta.persistence.GeneratedValue;
 import jakarta.persistence.GenerationType;
 import jakarta.persistence.Id;
@@ -30,6 +32,7 @@ import lombok.Setter;
 @Getter
 @Setter
 @Entity(name = "team")
+@EntityListeners(RbacGrantCacheInvalidationListener.class)
 public class Team {
 
     @Id

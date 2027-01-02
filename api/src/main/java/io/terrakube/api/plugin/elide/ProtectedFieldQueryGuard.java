@@ -56,10 +56,8 @@ public final class ProtectedFieldQueryGuard {
      *     <li>{@code workspace.workspaceTag}: a workspace tag is readable exactly when its workspace is
      *     ({@code TeamViewWorkspaceTag} asks {@code WorkspaceCheckSupport.canViewWorkspace}, the in-memory twin of
      *     {@code WorkspaceReadFilter}).</li>
-     *     <li>{@code workspace.job}: every reader of a workspace reads its jobs. A member of an organization team
-     *     passes {@code team view job}, a member of a team with access to the workspace's project passes
-     *     {@code team project limited view job}, and a member of a team with access to the workspace passes
-     *     {@code team limited view job}.</li>
+     *     <li>{@code workspace.job}: every reader of a workspace reads its jobs (enforced via {@code job read filter},
+     *     which grants org team members, project-access members, and workspace-access members).</li>
      * </ul>
      */
     static final Set<String> SAME_VISIBILITY = Set.of(
